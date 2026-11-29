@@ -2670,6 +2670,10 @@ async def handle_group_chat_tracking(update: Update, context: ContextTypes.DEFAU
 
 
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg:
+        return
+
     chat = update.effective_chat
     user_chat_id = chat.id
     if chat and chat.type in ("group", "supergroup"):
@@ -2744,9 +2748,6 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
-    msg = update.message
-    if not msg:
-        return
     text = msg.text.strip() if msg.text else ""
 
     menu_buttons = ("Get Number", "Active Engine", "Live Feed", "Referrals", "My Profile", "2FA Online", "Support Hub")
