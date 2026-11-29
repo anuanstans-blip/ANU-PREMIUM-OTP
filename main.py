@@ -47,6 +47,10 @@ ZEBRASMS_BASE_URL = os.getenv("ZEBRASMS_BASE_URL", "https://api.zebrasms.com/api
 MKNETWORK_API_KEY = os.getenv("MKNETWORK_API_KEY", "").strip(" '\"")
 MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://mknetworkbd.com/api/v2/public").strip(" '\"")
 
+ZENEX_API_KEY = os.getenv("ZENEX_API_KEY", "").strip(" '")
+ZENEX_CORE_BASE_URL = os.getenv("ZENEX_CORE_BASE_URL", "https://api.zenexnetwork.com").strip(" '")
+ZENEX_WEB_BASE_URL = os.getenv("ZENEX_WEB_BASE_URL", "https://www.zenexnetwork.com").strip(" '")
+
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '\"")
@@ -149,6 +153,7 @@ _liveaccess_cache = {
     "ranges": [],
     "zebra_live_rows": [],
     "mk_access_items": [],
+    "zenex_active_ranges": [],
     "updated_at": 0.0,
 }
 _liveaccess_lock = asyncio.Lock()
@@ -1146,31 +1151,39 @@ class ZebraSMSClient:
         self.headers = {
             "MAuth": api_key,
             "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         }
         self.client = httpx.AsyncClient(
             follow_redirects=True,
-            timeout=5.0,
+            timeout=httpx.Timeout(12.0, connect=8.0),
             limits=httpx.Limits(max_keepalive_connections=50, max_connections=200)
         )
 
     async def get_live_access(self, sender: str = None) -> dict:
-        try:
-            params = {"sender": sender} if sender else {}
-            response = await self.client.get(
-                f"{self.base_url}/publicapi/liveaccess",
-                headers=self.headers,
-                params=params,
-            )
-            if response.status_code != 200:
-                logging.warning(f"[zebrasms liveaccess] HTTP {response.status_code}: {response.text[:200]}")
-                return {"meta": {"code": -500, "error": f"HTTP {response.status_code}"}}
-            data = response.json()
-            if not isinstance(data, dict) or data.get("meta", {}).get("code") != 0:
-                logging.warning(f"[zebrasms liveaccess] Non-zero meta: {data}")
-            return data
-        except Exception as e:
-            logging.error(f"[zebrasms liveaccess] Request error: {e}")
-            return {"meta": {"code": -500, "error": str(e)}}
+        params = {"sender": sender} if sender else {}
+        last_err = ""
+        for attempt in range(2):
+            try:
+                response = await self.client.get(
+                    f"{self.base_url}/publicapi/liveaccess",
+                    headers=self.headers,
+                    params=params,
+                )
+                if response.status_code != 200:
+                    logging.warning(f"[zebrasms liveaccess] HTTP {response.status_code}: {response.text[:200]}")
+                    return {"meta": {"code": -500, "error": f"HTTP {response.status_code}"}}
+                data = response.json()
+                if not isinstance(data, dict) or data.get("meta", {}).get("code") != 0:
+                    logging.warning(f"[zebrasms liveaccess] Non-zero meta: {data}")
+                return data
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e!r}"
+                if attempt == 0:
+                    await asyncio.sleep(0.5)
+                    continue
+        logging.error(f"[zebrasms liveaccess] Request error: {last_err}")
+        return {"meta": {"code": -500, "error": last_err}}
 
     async def get_number(self, range_val: str) -> dict:
         try:
@@ -1217,19 +1230,42 @@ class MKNetworkClient:
         )
 
     async def get_access_list(self, limit: int = 200, offset: int = 0) -> dict:
-        try:
-            response = await self.client.get(
-                f"{self.base_url}/access_list",
-                headers=self.headers,
-                params={"limit": limit, "offset": offset},
-            )
-            if response.status_code != 200:
-                logging.warning(f"[mknetwork access_list] HTTP {response.status_code}: {response.text[:200]}")
-                return {"meta": {"code": response.status_code, "status": "error"}}
-            return response.json()
-        except Exception as e:
-            logging.error(f"[mknetwork access_list] Request error: {e}")
-            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+        for endpoint in ("/access_list", "/radar"):
+            try:
+                response = await self.client.get(
+                    f"{self.base_url}{endpoint}",
+                    headers=self.headers,
+                    params={"limit": limit, "offset": offset},
+                )
+                if response.status_code == 404 and endpoint == "/access_list":
+                    logging.info(f"[mknetwork {endpoint}] HTTP 404, trying fallback endpoint...")
+                    continue
+                if response.status_code != 200:
+                    logging.warning(f"[mknetwork {endpoint}] HTTP {response.status_code}: {response.text[:200]}")
+                    if endpoint == "/access_list":
+                        continue
+                    return {"meta": {"code": response.status_code, "status": "error"}}
+                data = response.json()
+                if isinstance(data, dict):
+                    meta = data.get("meta")
+                    if not isinstance(meta, dict):
+                        meta = {}
+                    raw_code = meta.get("code", data.get("code"))
+                    status_str = str(meta.get("status") or data.get("status") or "").lower()
+                    if raw_code is None:
+                        if status_str in ("success", "ok", "") and ("data" in data or "rows" in data or "items" in data or "ranges" in data):
+                            meta["code"] = 200
+                    data["meta"] = meta
+                    return data
+                if isinstance(data, list):
+                    return {"meta": {"code": 200, "status": "success"}, "data": data}
+                return {"meta": {"code": -500, "status": "error"}}
+            except Exception as e:
+                logging.error(f"[mknetwork {endpoint}] Request error: {e}")
+                if endpoint == "/access_list":
+                    continue
+                return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+        return {"meta": {"code": -500, "status": "error"}}
 
     async def get_number(self, range_val: str) -> dict:
         try:
@@ -1266,8 +1302,117 @@ class MKNetworkClient:
             return {"meta": {"code": -500, "status": "error", "error": str(e)}}
 
 
+class ZenexClient:
+    def __init__(self, api_key: str):
+        self.core_base_url = ZENEX_CORE_BASE_URL.rstrip("/")
+        self.web_base_url = ZENEX_WEB_BASE_URL.rstrip("/")
+        self.headers = {
+            "mapikey": api_key,
+            "Content-Type": "application/json",
+        }
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=6.0,
+            limits=httpx.Limits(max_keepalive_connections=50, max_connections=200),
+        )
+
+    async def get_active_ranges(self) -> dict:
+        try:
+            response = await self.client.get(
+                f"{self.core_base_url}/v1/active-ranges",
+                headers=self.headers,
+            )
+            if response.status_code != 200:
+                logging.warning(f"[zenex active-ranges] HTTP {response.status_code}: {response.text[:200]}")
+                return {"success": False, "meta": {"code": response.status_code}}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[zenex active-ranges] Request error: {e}")
+            return {"success": False, "meta": {"code": -500, "error": str(e)}}
+
+    async def get_number(self, range_val: str, is_national: bool = False, remove_plus: bool = False) -> dict:
+        try:
+            payload = {
+                "range": range_val,
+                "is_national": is_national,
+                "remove_plus": remove_plus,
+            }
+            response = await self.client.post(
+                f"{self.core_base_url}/v1/getnum",
+                headers=self.headers,
+                json=payload,
+            )
+            print(f"Zenex getnum Response [{response.status_code}]: {response.text}")
+            if response.status_code != 200:
+                return {"meta": {"code": response.status_code, "status": "error"}}
+            return response.json()
+        except Exception as e:
+            print(f"Zenex getnum Exception: {e}")
+            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+
+    async def get_numsuccess_info(self) -> dict:
+        try:
+            response = await self.client.get(
+                f"{self.core_base_url}/v1/numsuccess/info",
+                headers=self.headers,
+            )
+            if response.status_code != 200:
+                logging.warning(f"[zenex numsuccess/info] HTTP {response.status_code}: {response.text[:200]}")
+                return {"meta": {"code": response.status_code, "status": "error"}}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[zenex numsuccess/info] Request error: {e}")
+            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+
+    async def get_global_broadcast(self) -> dict:
+        try:
+            response = await self.client.get(
+                f"{self.web_base_url}/api/v1/global-broadcast",
+                headers=self.headers,
+            )
+            if response.status_code != 200:
+                return {"success": False}
+            return response.json()
+        except Exception as e:
+            logging.debug(f"[zenex global-broadcast] Request error: {e}")
+            return {"success": False}
+
+
 zebrasms_client = ZebraSMSClient(ZEBRASMS_API_KEY) if ZEBRASMS_API_KEY else None
 mknetwork_client = MKNetworkClient(MKNETWORK_API_KEY) if MKNETWORK_API_KEY else None
+zenex_client = ZenexClient(ZENEX_API_KEY) if ZENEX_API_KEY else None
+
+
+def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
+    """
+    When multiple providers offer the exact same sender ID [Service] (for example,
+    ZebraSMS and MK Network both have 'Facebook'), keeps the first occurrence as
+    'Facebook', the second distinct provider as 'Facebook [1]', the third as
+    'Facebook [2]', and so on, while keeping the same provider's ranges under the
+    same label.
+    """
+    provider_label_map: dict[tuple[str, str], str] = {}
+    base_provider_counts: dict[str, int] = {}
+
+    out = []
+    for item in raw_items:
+        row = dict(item)
+        base_srv = (row.get("service") or "").strip()
+        prov = (row.get("provider") or "zebrasms").strip().lower()
+        key = (base_srv, prov)
+
+        if key not in provider_label_map:
+            seen_count = base_provider_counts.get(base_srv, 0)
+            if seen_count == 0:
+                assigned_label = base_srv
+            else:
+                assigned_label = f"{base_srv} [{seen_count}]"
+            provider_label_map[key] = assigned_label
+            base_provider_counts[base_srv] = seen_count + 1
+
+        row["display_service"] = provider_label_map[key]
+        out.append(row)
+    return out
 
 
 async def _build_live_and_managed_ranges() -> list:
@@ -1365,39 +1510,81 @@ async def _build_live_and_managed_ranges() -> list:
             ):
                 live_added += 1
 
-    # 3. Fetch live ranges from MK Network v3 (/access_list)
+    # 3. Fetch live ranges from MK Network (/access_list or /radar)
     mk_items = list(_liveaccess_cache.get("mk_access_items") or [])
     if mknetwork_client:
         mk_res = await mknetwork_client.get_access_list(limit=200, offset=0)
-        if isinstance(mk_res, dict) and mk_res.get("meta", {}).get("code") == 200:
-            raw_data = mk_res.get("data", {})
+        mk_code = mk_res.get("meta", {}).get("code") if isinstance(mk_res, dict) else None
+        if isinstance(mk_res, dict) and mk_code in (200, 0):
+            raw_data = mk_res.get("data") if "data" in mk_res else mk_res
             if isinstance(raw_data, list):
                 fetched_mk = raw_data
             elif isinstance(raw_data, dict):
-                fetched_mk = raw_data.get("rows") or raw_data.get("items") or raw_data.get("ranges") or []
+                fetched_mk = (
+                    raw_data.get("rows")
+                    or raw_data.get("items")
+                    or raw_data.get("ranges")
+                    or raw_data.get("list")
+                    or raw_data.get("data")
+                    or []
+                )
+                if isinstance(fetched_mk, dict):
+                    # Handle dict keyed by sender/service or range
+                    expanded_from_dict = []
+                    for k, v in fetched_mk.items():
+                        if isinstance(v, list):
+                            expanded_from_dict.append({"sender": k, "ranges": v})
+                        elif isinstance(v, dict):
+                            entry = dict(v)
+                            entry.setdefault("sender", k)
+                            expanded_from_dict.append(entry)
+                        elif isinstance(v, str):
+                            expanded_from_dict.append({"sender": k, "range": v})
+                    fetched_mk = expanded_from_dict
             else:
                 fetched_mk = []
             if fetched_mk:
                 mk_items = fetched_mk
                 _liveaccess_cache["mk_access_items"] = fetched_mk
-            elif mk_items:
-                logging.warning("[mknetwork access_list] Empty items returned; preserving previous MK live ranges.")
-        elif mk_items:
-            logging.warning("[mknetwork access_list] API error/rate-limit; preserving previous MK live ranges.")
+                logging.info(f"[mknetwork access_list] Fetched {len(fetched_mk)} raw entries.")
+            else:
+                logging.warning(f"[mknetwork access_list] Empty items returned; meta={mk_res.get('meta')}, keys={list(raw_data.keys()) if isinstance(raw_data, dict) else type(raw_data).__name__}")
+        else:
+            logging.warning(f"[mknetwork access_list] API error/rate-limit (code={mk_code}); preserving previous MK live ranges.")
+
+    def _extract_mk_range_and_country(rng_obj, fallback_country: str) -> tuple[str, str]:
+        if isinstance(rng_obj, dict):
+            r_val = str(
+                rng_obj.get("range")
+                or rng_obj.get("prefix")
+                or rng_obj.get("code")
+                or rng_obj.get("name")
+                or ""
+            ).strip()
+            c_val = str(rng_obj.get("country") or rng_obj.get("country_name") or fallback_country or "").strip()
+            return r_val, c_val
+        return str(rng_obj or "").strip(), fallback_country
 
     for item in mk_items:
         if not isinstance(item, dict):
             continue
-        srv = (item.get("sender") or item.get("service") or item.get("operator") or "").strip()
-        country = (item.get("country") or "").strip()
-        rng_list = item.get("ranges")
+        srv = (
+            item.get("sender")
+            or item.get("service")
+            or item.get("operator")
+            or item.get("app")
+            or ""
+        ).strip()
+        base_country = (item.get("country") or item.get("country_name") or "").strip()
+        rng_list = item.get("ranges") or item.get("prefixes")
         if isinstance(rng_list, list) and rng_list:
             for rng in rng_list:
-                if srv and is_allowed_social_sender(srv):
+                r_str, c_str = _extract_mk_range_and_country(rng, base_country)
+                if srv and r_str and is_allowed_social_sender(srv):
                     if add_range_entry(
                         srv=srv,
-                        rng=str(rng),
-                        country=country,
+                        rng=r_str,
+                        country=c_str,
                         flag="",
                         provider="mknetwork",
                         from_db=False,
@@ -1405,12 +1592,13 @@ async def _build_live_and_managed_ranges() -> list:
                     ):
                         live_added += 1
         else:
-            rng_single = str(item.get("range") or item.get("prefix") or "").strip()
-            if srv and rng_single and is_allowed_social_sender(srv):
+            rng_single_raw = item.get("range") or item.get("prefix")
+            r_str, c_str = _extract_mk_range_and_country(rng_single_raw, base_country)
+            if srv and r_str and is_allowed_social_sender(srv):
                 if add_range_entry(
                     srv=srv,
-                    rng=rng_single,
-                    country=country,
+                    rng=r_str,
+                    country=c_str,
                     flag="",
                     provider="mknetwork",
                     from_db=False,
@@ -1418,14 +1606,54 @@ async def _build_live_and_managed_ranges() -> list:
                 ):
                     live_added += 1
 
+    # 4. Fetch live active ranges from Zenex Core API v4.0 (/v1/active-ranges)
+    zenex_items = list(_liveaccess_cache.get("zenex_active_ranges") or [])
+    if zenex_client:
+        zx_res = await zenex_client.get_active_ranges()
+        if isinstance(zx_res, dict) and (zx_res.get("success") is True or zx_res.get("meta", {}).get("code") == 200):
+            zx_data = zx_res.get("data", {})
+            if isinstance(zx_data, dict):
+                fetched_zx = zx_data.get("active_ranges") or zx_data.get("ranges") or zx_data.get("rows") or []
+            elif isinstance(zx_data, list):
+                fetched_zx = zx_data
+            else:
+                fetched_zx = []
+            if fetched_zx:
+                zenex_items = fetched_zx
+                _liveaccess_cache["zenex_active_ranges"] = fetched_zx
+            elif zenex_items:
+                logging.warning("[zenex active-ranges] Empty ranges returned; preserving previous Zenex live ranges.")
+        elif zenex_items:
+            logging.warning("[zenex active-ranges] API error/rate-limit; preserving previous Zenex live ranges.")
+
+    for item in zenex_items:
+        if not isinstance(item, dict):
+            continue
+        srv = (item.get("service") or item.get("sender") or "").strip()
+        rng = str(item.get("range") or item.get("prefix") or "").strip()
+        country = (item.get("country") or "").strip()
+        if srv and rng and is_allowed_social_sender(srv):
+            if add_range_entry(
+                srv=srv,
+                rng=rng,
+                country=country,
+                flag="",
+                provider="zenex",
+                from_db=False,
+                enforce_cap=True,
+            ):
+                live_added += 1
+
     logging.info(
         f"[ranges] zebra_rows={len(zebra_live_rows)}, mk_items={len(mk_items)}, "
-        f"db_rows={len(managed_rows)}, live_added={live_added}"
+        f"zenex_items={len(zenex_items)}, db_rows={len(managed_rows)}, live_added={live_added}"
     )
 
     combined = []
     for ranges_list in per_sender_ranges.values():
         combined.extend(ranges_list)
+
+    combined = _disambiguate_service_labels(combined)
 
     if combined:
         _liveaccess_cache["ranges"] = combined
@@ -2170,6 +2398,56 @@ async def global_mknetwork_poller(app):
         await asyncio.sleep(3.5)
 
 
+async def global_zenex_poller(app):
+    """Polls Zenex Core API v4.0 /v1/numsuccess/info and dispatches OTP payloads to active Zenex allocations."""
+    while True:
+        try:
+            if zenex_client and active_allocations:
+                zenex_entries = [
+                    (alloc_key, info)
+                    for alloc_key, info in list(active_allocations.items())
+                    if info.get("provider") == "zenex"
+                ]
+                if zenex_entries:
+                    res = await zenex_client.get_numsuccess_info()
+                    if isinstance(res, dict) and (res.get("meta", {}).get("code") == 200 or res.get("success") is True):
+                        otp_rows = (res.get("data") or {}).get("otps") or []
+                        for otp_item in otp_rows:
+                            if not isinstance(otp_item, dict):
+                                continue
+                            raw_num = str(otp_item.get("number") or "")
+                            num_digits = re.sub(r"\D", "", raw_num)
+                            if not num_digits:
+                                continue
+                            msg_text = str(otp_item.get("otp") or "")
+                            otp_code = extract_code(msg_text)
+                            nid = str(otp_item.get("nid") or "")
+                            dedupe_key = nid if nid else f"zenex_{num_digits}_{otp_code}_{msg_text}"
+
+                            if dedupe_key in seen_mk_sms_ids:
+                                continue
+
+                            matched_any = False
+                            for alloc_key, info in list(active_allocations.items()):
+                                if info.get("provider") != "zenex":
+                                    continue
+                                alloc_digits = re.sub(r"\D", "", str(info.get("number") or ""))
+                                if alloc_digits and alloc_digits == num_digits:
+                                    matched_any = True
+                                    sender_val = str(info.get("service") or otp_item.get("operator") or "ZENEX")
+                                    target_num = info.get("number") or f"+{num_digits}"
+                                    await dispatch_otp(app, info, target_num, otp_code, sender_val, msg_text)
+
+                            if matched_any:
+                                if len(seen_mk_sms_ids) > MAX_SEEN_SIZE:
+                                    seen_mk_sms_ids.clear()
+                                seen_mk_sms_ids.add(dedupe_key)
+        except Exception as e:
+            logging.error(f"Error in Zenex global poller: {e}")
+
+        await asyncio.sleep(3.5)
+
+
 async def fake_sms_generator_loop(app):
     while True:
         try:
@@ -2297,6 +2575,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [
             InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
             InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
+            InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
         ],
         [
             InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
@@ -2324,7 +2603,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     if data.startswith("admin_prov_"):
         prov = data.replace("admin_prov_", "")
-        prov_label = "MK Network" if prov == "mknetwork" else "ZebraSMS"
+        prov_label = "Zenex" if prov == "zenex" else ("MK Network" if prov == "mknetwork" else "ZebraSMS")
         (context.user_data if isinstance(context.user_data, dict) else {})["admin_provider"] = prov
         managed_ranges = await asyncio.to_thread(db_get_managed_ranges, prov)
 
@@ -2357,6 +2636,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             [
                 InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
                 InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
+            InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
             ],
             [
                 InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
@@ -2374,7 +2654,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     elif data.startswith("admin_add_"):
         prov = data.replace("admin_add_", "")
-        prov_label = "MK Network" if prov == "mknetwork" else "ZebraSMS"
+        prov_label = "Zenex" if prov == "zenex" else ("MK Network" if prov == "mknetwork" else "ZebraSMS")
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = prov
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
         await query.message.reply_text(
@@ -2446,6 +2726,21 @@ async def _allocate_single_provider_number(provider: str, range_val: str) -> tup
                     return alloc_key, num_val, country_val, int(req_id) if req_id is not None else None
         return None
 
+    if provider == "zenex" and zenex_client:
+        res = await zenex_client.get_number(range_val=range_val)
+        if isinstance(res, dict) and (res.get("meta", {}).get("code") == 200 or res.get("success") is True):
+            row = res.get("data")
+            if isinstance(row, list) and row:
+                row = row[0]
+            if isinstance(row, dict):
+                num_val = row.get("number") or row.get("copy") or (f"+{row['full_number']}" if row.get("full_number") else None)
+                country_val = row.get("country")
+                if num_val:
+                    digits_only = re.sub(r"\D", "", str(num_val))
+                    alloc_key = f"zenex_{digits_only}" if digits_only else str(num_val)
+                    return alloc_key, str(num_val), country_val, None
+        return None
+
     if zebrasms_client:
         res = await zebrasms_client.get_number(range_val=range_val)
         if isinstance(res, dict) and res.get("meta", {}).get("code") == 0:
@@ -2472,7 +2767,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         selected_service = data.replace("get_srv_", "", 1)
         all_ranges = await get_live_and_managed_ranges()
 
-        matching_ranges = [r for r in all_ranges if r["service"] == selected_service]
+        matching_ranges = [r for r in all_ranges if (r.get("display_service") or r["service"]) == selected_service]
 
         if not matching_ranges:
             await query.edit_message_text(f"⚠ No ranges found for service `{selected_service}`.", parse_mode="Markdown")
@@ -2506,13 +2801,17 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         await query.answer()
         all_ranges = await get_live_and_managed_ranges()
         services = sorted(list(set(
-            r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r["service"])
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
         )))
         if not services:
             await query.edit_message_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
             return
 
-        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())] for srv in services]
+        service_buttons = [
+            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            for srv in services
+        ]
+        keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
         await query.edit_message_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
         return
 
@@ -2582,7 +2881,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         "flag": num_flag,
                         "number": allocated_num,
                         "provider": chosen_provider,
-                        "service": matched_item.get("service", "OTP"),
+                        "service": matched_item.get("display_service") or matched_item.get("service", "OTP"),
                         "request_id": req_id,
                         "first_name": rand_fname,
                     }
@@ -2988,13 +3287,17 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if "Get Number" in text:
         all_ranges = await get_live_and_managed_ranges()
         services = sorted(list(set(
-            r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r["service"])
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
         )))
         if not services:
             await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
             return
 
-        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())] for srv in services]
+        service_buttons = [
+            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            for srv in services
+        ]
+        keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
         await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif "Active Engine" in text:
@@ -3047,6 +3350,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(dispatch_consumer_loop(application))
     application.create_task(global_zebrasms_poller(application))
     application.create_task(global_mknetwork_poller(application))
+    application.create_task(global_zenex_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
