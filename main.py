@@ -1708,11 +1708,8 @@ async def maybe_broadcast_db_range_country_alert(
     alert_keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-    f"📱 Get Number ({db_range_val})",      # 1st arg: label text ONLY
-    callback_data=f"prov_{db_provider}_{db_range_val}",
-    style=random_btn_style(),             # keyword arg: OUTSIDE the text
-)
-
+                f"📱 Get Number ({db_range_val})",
+                callback_data=f"prov_{db_provider}_{db_range_val}", style=random_btn_style())
         ]
     ])
 
@@ -1881,7 +1878,7 @@ async def forward_otp_to_groups(
     if buttons_row_1:
         keyboard_rows.append(buttons_row_1)
     keyboard_rows.append([
-        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label, style=random_btn_style()), style=random_btn_style())
+        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label), style=random_btn_style())
     ])
     group_keyboard = InlineKeyboardMarkup(keyboard_rows)
 
@@ -2205,16 +2202,16 @@ def random_btn_style() -> str:
 def get_main_keyboard():
     keyboard = [
         [
-            KeyboardButton("📱 Get Number 🟢", style=random_btn_style()),
-            KeyboardButton("⚡ Active Engine ⚡", style=random_btn_style()),
+            KeyboardButton("📱 Get Number 🟢"),
+            KeyboardButton("⚡ Active Engine ⚡"),
         ],
         [
-            KeyboardButton("🌐 Live Feed 🔵", style=random_btn_style()),
-            KeyboardButton("🎁 Referrals 🟡", style=random_btn_style()),
+            KeyboardButton("🌐 Live Feed 🔵"),
+            KeyboardButton("🎁 Referrals 🟡"),
         ],
         [
-            KeyboardButton("🔐 2FA Online 🟣", style=random_btn_style()),
-            KeyboardButton("🎧 Support Hub 🔴", style=random_btn_style()),
+            KeyboardButton("🔐 2FA Online 🟣"),
+            KeyboardButton("🎧 Support Hub 🔴"),
         ],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
@@ -2325,7 +2322,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         keyboard = [
-            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}, style=random_btn_style()) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
+            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
             for r in managed_ranges
         ]
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
@@ -2413,7 +2410,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 
         country_buttons = [
             InlineKeyboardButton(
-                f"{r['flag']} {r['country']} ({r['range']}, style=random_btn_style())",
+                f"{r['flag']} {r['country']} ({r['range']})",
                 callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}", style=random_btn_style())
             for r in matching_ranges
         ]
