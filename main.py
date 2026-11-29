@@ -973,7 +973,7 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 Fb official"
+            return "📱 Facebook official"
         if "jmnxnpjfprl" in lower_msg:
             return "📱 Massanger"
         if "h29q+fsn4sr" in lower_msg:
@@ -2505,13 +2505,14 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 f"👤 **Last Name:** `{rand_lname}`"
             )
 
+            action_row = [InlineKeyboardButton("🔄 Change Number 🟠", callback_data=f"change_{chosen_provider}_{selected_range}")]
+            safe_ch_url = _sanitize_button_url(CHANNEL_URL)
+            if safe_ch_url:
+                action_row.append(InlineKeyboardButton("📢 Open OTP Channel 🔵", url=safe_ch_url))
+
             keyboard_layout = number_copy_buttons + [
-                [InlineKeyboardButton("🔄 Change Number 🟠", callback_data=f"change_{chosen_provider}_{selected_range}")],
-                *([
-                        [InlineKeyboardButton("📢 Open OTP Channel 🔵", url=safe_ch_url)]
-                        for safe_ch_url in [_sanitize_button_url(CHANNEL_URL)]
-                        if safe_ch_url
-                    ]),
+                action_row,
+                [InlineKeyboardButton("🔙 Back to Service", callback_data="back_to_services")],
             ]
             keyboard = InlineKeyboardMarkup(keyboard_layout)
 
