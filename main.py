@@ -941,26 +941,54 @@ def mask_phone_number(phone: str) -> str:
     return phone
 
 
+def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: str = "") -> str:
+    _, resolved_flag = auto_detect_country_and_flag(country_name, phone_number)
+    flag_to_use = flag_icon if (flag_icon and flag_icon != "🌐") else resolved_flag
+    flag_prefix = f"{flag_to_use} " if (flag_to_use and flag_to_use != "🌐") else ""
+    return f"📱 {flag_prefix}`{phone_number}`"
+
+
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
     """
-    Replaces raw full-message text with a clean status/client label:
-    - Facebook messages with hash 'Laz+nxCarLW' -> 'FB OFFICIAL APK'
-    - Facebook messages with hash 'H29Q+Fsn4Sr' -> 'FB lite apk'
-    - Other Facebook code messages -> 'FB Web Version'
-    - Non-Facebook messages -> clean single-line summary without raw message dump
+    Classifies incoming OTP source/app and formats a clean status/detail line:
+    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW'
+    - Messenger ('jMNXnpjFPrL') -> '📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL'
+    - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr'
+    - Browser / HBX / Fast Account / Browser Type App ->
+      '🌐 Via browser/HBX/Fast Account/Browser Type App = 💬 is your Facebook confirmation code m.facebook.com / START WITH FB-<Code> is your facebook code'
     """
     raw = (msg_text or "").strip()
     lower_msg = raw.lower()
     lower_sender = (sender or "").strip().lower()
 
-    is_facebook = ("facebook" in lower_msg) or ("fb" in lower_sender) or ("facebook" in lower_sender)
+    is_facebook = (
+        ("facebook" in lower_msg)
+        or ("messenger" in lower_msg)
+        or ("m.facebook.com" in lower_msg)
+        or ("fb-" in lower_msg)
+        or ("fb" in lower_sender)
+        or ("facebook" in lower_sender)
+        or ("messenger" in lower_sender)
+    )
+
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "FB OFFICIAL APK"
+            return "📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW"
+        if "jmnxnpjfprl" in lower_msg:
+            return "📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL"
         if "h29q+fsn4sr" in lower_msg:
-            return "FB lite apk"
-        if "code" in lower_msg or "<#>" in lower_msg or is_facebook:
-            return "FB Web Version"
+            return "🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr"
+        if (
+            "m.facebook.com" in lower_msg
+            or "fb-" in lower_msg
+            or "browser" in lower_msg
+            or "hbx" in lower_msg
+            or "fast account" in lower_msg
+            or "confirmation code" in lower_msg
+            or "code" in lower_msg
+            or "<#>" in lower_msg
+        ):
+            return "🌐 Web app"
 
     cleaned = " ".join(raw.split())
     return cleaned if cleaned else "OTP Received"
@@ -1654,7 +1682,7 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
     code = extract_code(dummy_message)
     masked_num = mask_phone_number(dummy_number)
 
-    dm_text = f"📱 `{dummy_number}`"
+    dm_text = format_dm_otp_message(dummy_number, country_name, flag_icon)
     copy_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(f"{code}", copy_text=CopyTextButton(text=str(code)))]
     ])
@@ -1811,7 +1839,7 @@ async def dispatch_consumer_loop(app):
             flag_icon = allocation_info["flag"]
             user_fname = allocation_info.get("first_name", "User")
 
-            dm_text = f"📱 `{target_number}`"
+            dm_text = format_dm_otp_message(target_number, country_name, flag_icon)
 
             dm_keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code)))]
@@ -2045,7 +2073,7 @@ async def fake_sms_generator_loop(app):
                     for alloc_item in active_allocations.values():
                         if alloc_item.get("chat_id") and alloc_item["chat_id"] not in fake_dm_targets:
                             fake_dm_targets.append(alloc_item["chat_id"])
-                    fake_dm_text = f"📱 `{simulated_num}`"
+                    fake_dm_text = format_dm_otp_message(simulated_num, country_name, flag_icon)
                     fake_dm_keyboard = InlineKeyboardMarkup([
                         [InlineKeyboardButton(f"{code_label}", copy_text=CopyTextButton(text=str(code_label)))]
                     ])
