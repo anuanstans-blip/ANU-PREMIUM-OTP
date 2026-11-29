@@ -1,4 +1,5 @@
 import asyncio
+import html
 import logging
 import os
 import re
@@ -44,7 +45,7 @@ ZEBRASMS_API_KEY = os.getenv("ZEBRASMS_API_KEY", "Q32FDUSCCGF").strip(" '\"")
 ZEBRASMS_BASE_URL = os.getenv("ZEBRASMS_BASE_URL", "https://api.zebrasms.com/api/v1").strip(" '\"")
 
 MKNETWORK_API_KEY = os.getenv("MKNETWORK_API_KEY", "").strip(" '\"")
-MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://mknetworkbd.com/api/v3/public").strip(" '\"")
+MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://mknetworkbd.com/api/v2/public").strip(" '\"")
 
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
@@ -565,23 +566,30 @@ def db_get_all_users() -> list:
         return []
 
 
+_groups_table_missing = False
+
+
 def db_add_group(chat_id: int):
     """Track group chat IDs in memory and Supabase if available."""
+    global _groups_table_missing
     known_group_ids.add(chat_id)
-    if not supabase:
+    if not supabase or _groups_table_missing:
         return
     try:
         supabase.table("groups").upsert({"chat_id": chat_id}, on_conflict="chat_id").execute()
     except Exception as e:
+        if "404" in str(e) or "PGRST205" in str(e):
+            _groups_table_missing = True
         logging.debug(f"Group table upsert skipped/failed: {e}")
 
 
 def db_get_all_groups() -> list[int]:
     """Retrieve all known group chat IDs."""
+    global _groups_table_missing
     groups = set(known_group_ids)
     if CHANNEL_CHAT_ID and CHANNEL_CHAT_ID < 0:
         groups.discard(CHANNEL_CHAT_ID)
-    if supabase:
+    if supabase and not _groups_table_missing:
         try:
             response = supabase.table("groups").select("chat_id").execute()
             if response.data:
@@ -589,6 +597,8 @@ def db_get_all_groups() -> list[int]:
                     if row.get("chat_id"):
                         groups.add(int(row["chat_id"]))
         except Exception as e:
+            if "404" in str(e) or "PGRST205" in str(e):
+                _groups_table_missing = True
             logging.debug(f"Group table select skipped/failed: {e}")
     return list(groups)
 
@@ -1295,12 +1305,23 @@ async def liveaccess_auto_refresh_loop():
         await asyncio.sleep(LIVEACCESS_REFRESH_INTERVAL_SECONDS)
 
 
+def _sanitize_button_url(raw_url: str | None) -> str | None:
+    u = (raw_url or "").strip()
+    if not u:
+        return None
+    if u.startswith(("https://", "http://", "tg://")):
+        return u
+    if u.startswith("@") and len(u) > 1:
+        return f"https://t.me/{u[1:]}"
+    return None
+
+
 async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = True) -> InlineKeyboardMarkup:
     bot_info = await bot.get_me()
     bot_username = (bot_info.username or "").lstrip("@")
 
     first_row = [
-        InlineKeyboardButton(f"📋 Copy OTP: {otp_code}", copy_text=CopyTextButton(text=str(otp_code)))
+        InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code)))
     ]
     if include_bot_button and bot_username:
         first_row.append(InlineKeyboardButton("🤖 Bot", url=f"https://t.me/{bot_username}"))
@@ -1322,11 +1343,176 @@ async def auto_delete_allocation_message(context: ContextTypes.DEFAULT_TYPE, cha
             logging.error(f"Error auto-deleting message after 15 min: {e}")
 
 
+def _format_html_table_fallback(
+    header_title: str,
+    rows_spec: list[tuple[str, str, str]],
+    detail_line: str,
+) -> str:
+    """
+    Renders a clean, escape-safe HTML message with a monospace table block
+    that never breaks on special characters or unclosed Markdown markers.
+    """
+    safe_header = html.escape(header_title or "")
+    safe_detail = html.escape(detail_line or "")
+    col1_w = max((len((label or "").strip()) for _, label, _ in rows_spec), default=7)
+    col1_w = max(col1_w, 7)
+
+    lines = []
+    for icon, label, value in rows_spec:
+        icon_s = html.escape((icon or "").strip())
+        label_s = html.escape((label or "").strip())
+        val_s = html.escape((value or "").strip())
+        prefix = f"{icon_s} " if icon_s else ""
+        lines.append(f"{prefix}{label_s:<{col1_w}} | {val_s}")
+
+    table_html = "<pre>" + chr(10).join(lines) + "</pre>"
+    parts = []
+    if safe_header:
+        parts.append(f"<b>{safe_header}</b>")
+    parts.append(table_html)
+    if safe_detail:
+        parts.append(f"✅ <code>{safe_detail}</code>")
+    return chr(10).join(parts)
+
+
+def _build_send_rich_message_payload(
+    chat_id: int,
+    header_title: str,
+    rows_spec: list[tuple[str, str, str]],
+    detail_line: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> dict:
+    """
+    Builds a Telegram Bot API 10.1+ sendRichMessage payload using Markdown table syntax
+    with optional custom emoji IDs via CUSTOM_EMOJI_MAP.
+    """
+    custom_map_raw = os.getenv("CUSTOM_EMOJI_MAP", "").strip()
+    custom_emoji_map: dict[str, str] = {}
+    if custom_map_raw:
+        try:
+            parsed_map = json.loads(custom_map_raw)
+            if isinstance(parsed_map, dict):
+                custom_emoji_map = {str(k): str(v) for k, v in parsed_map.items() if k and v}
+        except Exception:
+            pass
+
+    def md_cell(text_val: str) -> str:
+        return (text_val or "").replace("|", chr(92) + "|").replace(chr(10), " ").strip()
+
+    md_lines = []
+    if header_title:
+        md_lines.append(f"**{md_cell(header_title)}**")
+        md_lines.append("")
+
+    md_lines.append("| Field | Details |")
+    md_lines.append("| --- | --- |")
+    for icon, label, value in rows_spec:
+        icon_s = (icon or "").strip()
+        label_s = (label or "").strip()
+        val_s = (value or "").strip()
+        left_txt = f"{icon_s} **{md_cell(label_s)}**" if icon_s else f"**{md_cell(label_s)}**"
+        right_txt = f"**{md_cell(val_s)}**" if label_s.upper() == "CODE" else md_cell(val_s)
+        md_lines.append(f"| {left_txt} | {right_txt} |")
+
+    if detail_line:
+        md_lines.append("")
+        md_lines.append(f"✅ `{md_cell(detail_line)}`")
+
+    markdown_body = chr(10).join(md_lines)
+    entities = []
+    if custom_emoji_map:
+        search_start = 0
+        for emoji_char, emoji_id in custom_emoji_map.items():
+            if not emoji_char or not emoji_id:
+                continue
+            idx = markdown_body.find(emoji_char, search_start)
+            if idx == -1:
+                idx = markdown_body.find(emoji_char)
+            if idx != -1:
+                utf16_offset = len(markdown_body[:idx].encode("utf-16-le")) // 2
+                utf16_length = len(emoji_char.encode("utf-16-le")) // 2
+                entities.append({
+                    "type": "custom_emoji",
+                    "offset": utf16_offset,
+                    "length": utf16_length,
+                    "custom_emoji_id": str(emoji_id),
+                })
+
+    payload: dict = {
+        "chat_id": chat_id,
+        "content": {
+            "type": "markdown",
+            "text": markdown_body,
+        },
+    }
+    if entities:
+        payload["content"]["entities"] = entities
+    if reply_markup:
+        payload["reply_markup"] = reply_markup.to_dict()
+    return payload
+
+
+async def _send_native_table_or_fallback(
+    bot,
+    chat_id: int,
+    header_title: str,
+    rows_spec: list[tuple[str, str, str]],
+    detail_line: str,
+    fallback_text: str,
+    reply_markup=None,
+) -> bool:
+    """
+    Attempts Bot API 10.1+ sendRichMessage for native Telegram table rendering;
+    automatically falls back to clean HTML formatting if sendRichMessage is unsupported.
+    """
+    html_fallback = _format_html_table_fallback(
+        header_title=header_title,
+        rows_spec=rows_spec,
+        detail_line=detail_line,
+    )
+    use_native = os.getenv("ENABLE_NATIVE_TABLES", "false").strip().lower() in ("1", "true", "yes", "on")
+    if use_native and getattr(bot, "token", None):
+        raw_base = str(getattr(bot, "base_url", "https://api.telegram.org/bot") or "https://api.telegram.org/bot").strip()
+        if f"/bot{bot.token}" in raw_base:
+            api_url = raw_base.split(f"/bot{bot.token}", 1)[0].rstrip("/") + f"/bot{bot.token}/sendRichMessage"
+        elif raw_base.rstrip("/").endswith("/bot"):
+            api_url = raw_base.rstrip("/") + f"{bot.token}/sendRichMessage"
+        else:
+            api_url = f"https://api.telegram.org/bot{bot.token}/sendRichMessage"
+        payload = _build_send_rich_message_payload(
+            chat_id=chat_id,
+            header_title=header_title,
+            rows_spec=rows_spec,
+            detail_line=detail_line,
+            reply_markup=reply_markup,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=6.0) as client:
+                resp = await client.post(api_url, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("ok"):
+                        return True
+                else:
+                    logging.warning(f"[rich_message] /sendRichMessage HTTP {resp.status_code} (falling back to HTML): {resp.text[:200]}")
+        except Exception as e:
+            logging.warning(f"[rich_message] /sendRichMessage error for {chat_id} (falling back to HTML): {e}")
+
+    return await _safe_send_broadcast_message(
+        bot=bot,
+        chat_id=chat_id,
+        text=html_fallback,
+        reply_markup=reply_markup,
+        parse_mode="HTML",
+    )
+
+
 async def _safe_send_broadcast_message(
     bot,
     chat_id: int,
     text: str,
     reply_markup=None,
+    parse_mode: str = "Markdown",
 ) -> bool:
     """Sends a broadcast message safely while respecting Telegram rate limits and blocked users."""
     for attempt in range(2):
@@ -1334,7 +1520,7 @@ async def _safe_send_broadcast_message(
             await bot.send_message(
                 chat_id=chat_id,
                 text=text,
-                parse_mode="Markdown",
+                parse_mode=parse_mode,
                 reply_markup=reply_markup,
             )
             return True
@@ -1439,11 +1625,21 @@ async def maybe_broadcast_db_range_country_alert(
             target_chats.append(uid)
             seen_targets.add(uid)
 
+    alert_rows_spec = [
+        ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+        ("🔢", "RANGE", db_range_val),
+        ("»", "NUMBER", masked_num),
+        ("👤", "SENDER", sender_label),
+        ("❤", "CODE", code_label),
+    ]
     for chat_target in target_chats:
-        await _safe_send_broadcast_message(
+        await _send_native_table_or_fallback(
             bot=app.bot,
             chat_id=chat_target,
-            text=alert_text,
+            header_title="🌍 NEW COUNTRY 30 min 🌍",
+            rows_spec=alert_rows_spec,
+            detail_line=alert_detail_line,
+            fallback_text=alert_text,
             reply_markup=alert_keyboard,
         )
         await asyncio.sleep(0.04)
@@ -1483,12 +1679,22 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         channel_keyboard = await build_channel_keyboard(context.bot, code, include_bot_button=True)
         try:
-            await context.bot.send_message(
+            test_rows_spec = [
+                ("»", "NUMBER", masked_num),
+                ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+                ("❤", "CODE", code_label),
+            ]
+            sent_ok = await _send_native_table_or_fallback(
+                bot=context.bot,
                 chat_id=CHANNEL_CHAT_ID,
-                text=channel_text,
-                parse_mode="Markdown",
+                header_title=f"📢 {sender_label} • OTP • RCV",
+                rows_spec=test_rows_spec,
+                detail_line=channel_detail_line,
+                fallback_text=channel_text,
                 reply_markup=channel_keyboard,
             )
+            if not sent_ok:
+                raise RuntimeError("Telegram rejected channel message")
             await update.message.reply_text("✅ Test message successfully sent to Channel!")
         except Exception as err:
             await update.message.reply_text(f"❌ Failed to send to Channel: `{err}`", parse_mode="Markdown")
@@ -1552,8 +1758,9 @@ async def forward_otp_to_groups(
 
     bot_username = await get_cached_bot_username(app.bot)
     buttons_row_1 = []
-    if CHANNEL_URL and CHANNEL_URL != "https://t.me/":
-        buttons_row_1.append(InlineKeyboardButton("↗ CHANNEL", url=CHANNEL_URL))
+    safe_fwd_ch_url = _sanitize_button_url(CHANNEL_URL)
+    if safe_fwd_ch_url and safe_fwd_ch_url != "https://t.me/":
+        buttons_row_1.append(InlineKeyboardButton("↗ CHANNEL", url=safe_fwd_ch_url))
     if bot_username:
         buttons_row_1.append(InlineKeyboardButton("↗ NUMBER", url=f"https://t.me/{bot_username}"))
 
@@ -1565,11 +1772,19 @@ async def forward_otp_to_groups(
     ])
     group_keyboard = InlineKeyboardMarkup(keyboard_rows)
 
+    group_rows_spec = [
+        ("»", "NUMBER", masked_num),
+        ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+        ("❤", "CODE", code_label),
+    ]
     for gid in group_chats:
-        await _safe_send_broadcast_message(
+        await _send_native_table_or_fallback(
             bot=app.bot,
             chat_id=gid,
-            text=group_text,
+            header_title=f"⚡ {sender_label} • OTP • RCV ⚡",
+            rows_spec=group_rows_spec,
+            detail_line=detail_line,
+            fallback_text=group_text,
             reply_markup=group_keyboard,
         )
         await asyncio.sleep(0.04)
@@ -1629,7 +1844,20 @@ async def dispatch_consumer_loop(app):
                 )
                 channel_keyboard = await build_channel_keyboard(app.bot, otp_code, include_bot_button=True)
                 try:
-                    await app.bot.send_message(chat_id=CHANNEL_CHAT_ID, text=channel_text, parse_mode="Markdown", reply_markup=channel_keyboard)
+                    consumer_rows_spec = [
+                        ("»", "NUMBER", masked_num),
+                        ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+                        ("❤", "CODE", code_label),
+                    ]
+                    await _send_native_table_or_fallback(
+                        bot=app.bot,
+                        chat_id=CHANNEL_CHAT_ID,
+                        header_title=f"📢 {sender_label} • OTP • RCV",
+                        rows_spec=consumer_rows_spec,
+                        detail_line=channel_detail_line,
+                        fallback_text=channel_text,
+                        reply_markup=channel_keyboard,
+                    )
                 except Exception as err:
                     logging.error(f"Failed to post to channel: {err}")
 
@@ -1794,7 +2022,20 @@ async def fake_sms_generator_loop(app):
                     )
                     channel_keyboard = await build_channel_keyboard(app.bot, otp, include_bot_button=True)
                     try:
-                        await app.bot.send_message(chat_id=CHANNEL_CHAT_ID, text=channel_text, parse_mode="Markdown", reply_markup=channel_keyboard)
+                        fake_rows_spec = [
+                            ("»", "NUMBER", masked_num),
+                            ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+                            ("❤", "CODE", code_label),
+                        ]
+                        await _send_native_table_or_fallback(
+                            bot=app.bot,
+                            chat_id=CHANNEL_CHAT_ID,
+                            header_title=f"📢 {sender_label} • OTP • RCV",
+                            rows_spec=fake_rows_spec,
+                            detail_line=fake_detail_line,
+                            fallback_text=channel_text,
+                            reply_markup=channel_keyboard,
+                        )
                     except Exception as err:
                         logging.error(f"Failed to post simulated SMS: {err}")
 
@@ -1844,8 +2085,8 @@ def get_main_keyboard():
 
 
 async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data["waiting_for_range"] = None
-    context.user_data["waiting_for_broadcast"] = False
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
     user_id = update.effective_user.id
     if ADMIN_ID != 0 and user_id != ADMIN_ID:
         await update.message.reply_text(f"⛔ **Access Denied:** Your Telegram ID `{user_id}` is not configured as admin.", parse_mode="Markdown")
@@ -1883,7 +2124,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     if data.startswith("admin_prov_"):
         prov = data.replace("admin_prov_", "")
         prov_label = "MK Network" if prov == "mknetwork" else "ZebraSMS"
-        context.user_data["admin_provider"] = prov
+        (context.user_data if isinstance(context.user_data, dict) else {})["admin_provider"] = prov
         managed_ranges = await asyncio.to_thread(db_get_managed_ranges, prov)
 
         ranges_text = "\n".join(
@@ -1910,7 +2151,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     elif data == "admin_back_main":
         await query.answer()
-        context.user_data["waiting_for_range"] = None
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         keyboard = [
             [
                 InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms"),
@@ -1933,8 +2174,8 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data.startswith("admin_add_"):
         prov = data.replace("admin_add_", "")
         prov_label = "MK Network" if prov == "mknetwork" else "ZebraSMS"
-        context.user_data["waiting_for_range"] = prov
-        context.user_data["waiting_for_broadcast"] = False
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = prov
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
         await query.message.reply_text(
             f"✍ **Send configuration for {prov_label}:**\n\n`Service | Country | Range`\n👉 *Example:* `WhatsApp | Ivory Coast | 22501XXX`",
             parse_mode="Markdown",
@@ -1975,8 +2216,8 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     elif data == "admin_broadcast":
         await query.answer()
-        context.user_data["waiting_for_broadcast"] = True
-        context.user_data["waiting_for_range"] = None
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = True
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         await query.message.reply_text("📢 **Send the message you wish to broadcast:**", parse_mode="Markdown")
 
     elif data.startswith("admin_clear_"):
@@ -2148,7 +2389,11 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 
             keyboard_layout = number_copy_buttons + [
                 [InlineKeyboardButton("🔄 Change Number 🟠", callback_data=f"change_{chosen_provider}_{selected_range}")],
-                [InlineKeyboardButton("📢 Open OTP Channel 🔵", url=CHANNEL_URL)],
+                *([
+                        [InlineKeyboardButton("📢 Open OTP Channel 🔵", url=safe_ch_url)]
+                        for safe_ch_url in [_sanitize_button_url(CHANNEL_URL)]
+                        if safe_ch_url
+                    ]),
             ]
             keyboard = InlineKeyboardMarkup(keyboard_layout)
 
@@ -2274,10 +2519,11 @@ async def get_missing_force_join_chats(bot, user_id: int) -> list[dict]:
 
 
 def build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(f"📢 Join {item['title']}", url=item["url"])]
-        for item in missing_chats
-    ]
+    rows = []
+    for item in missing_chats:
+        safe_u = _sanitize_button_url(item.get("url"))
+        if safe_u:
+            rows.append([InlineKeyboardButton(f"📢 Join {item['title']}", url=safe_u)])
     rows.append([InlineKeyboardButton("✅ I Have Joined / Verify", callback_data="verify_force_join")])
     return InlineKeyboardMarkup(rows)
 
@@ -2370,9 +2616,9 @@ async def verify_force_join_callback(update: Update, context: ContextTypes.DEFAU
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data["waiting_for_range"] = None
-    context.user_data["waiting_for_broadcast"] = False
-    context.user_data["waiting_for_2fa"] = False
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
     user_id = update.effective_user.id
     user_name = update.effective_user.first_name or "User"
     asyncio.create_task(asyncio.to_thread(db_add_user, user_id))
@@ -2405,18 +2651,18 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         if not await enforce_force_join(update, context):
             return
 
-    if context.user_data.get("waiting_for_broadcast"):
-        context.user_data["waiting_for_broadcast"] = False
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_broadcast"):
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
         all_users = await asyncio.to_thread(db_get_all_users) or [user_chat_id]
-        status_msg = await update.message.reply_text(f"⏳ Sending broadcast to {len(all_users)} users...")
+        status_msg = await msg.reply_text(f"⏳ Sending broadcast to {len(all_users)} users...")
 
         success, failed = 0, 0
         header = "📢 ANNOUNCEMENT 📢\n\n"
 
         for uid in all_users:
             try:
-                if update.message.text:
-                    orig_entities = list(update.message.entities or ())
+                if msg.text:
+                    orig_entities = list(msg.entities or ())
                     shifted_entities = [
                         e for e in (
                             type(ent)(
@@ -2433,14 +2679,14 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                     ]
                     await context.bot.send_message(
                         chat_id=uid,
-                        text=f"{header}{update.message.text}",
+                        text=f"{header}{msg.text}",
                         entities=shifted_entities,
-                        reply_markup=update.message.reply_markup,
+                        reply_markup=msg.reply_markup,
                     )
                 else:
-                    await update.message.copy(
+                    await msg.copy(
                         chat_id=uid,
-                        caption=f"{header}{update.message.caption}" if update.message.caption else None,
+                        caption=f"{header}{msg.caption}" if msg.caption else None,
                         caption_entities=(
                             [
                                 type(ent)(
@@ -2452,12 +2698,12 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                                     language=ent.language,
                                     custom_emoji_id=ent.custom_emoji_id,
                                 )
-                                for ent in (update.message.caption_entities or ())
+                                for ent in (msg.caption_entities or ())
                             ]
-                            if update.message.caption
+                            if msg.caption
                             else None
                         ),
-                        reply_markup=update.message.reply_markup,
+                        reply_markup=msg.reply_markup,
                     )
                 success += 1
             except Exception as e:
@@ -2470,31 +2716,34 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return
 
-    text = update.message.text.strip() if update.message.text else ""
+    msg = update.message
+    if not msg:
+        return
+    text = msg.text.strip() if msg.text else ""
 
     menu_buttons = ("Get Number", "Active Engine", "Live Feed", "Referrals", "My Profile", "2FA Online", "Support Hub")
     if any(btn in text for btn in menu_buttons):
-        context.user_data["waiting_for_range"] = None
-        context.user_data["waiting_for_2fa"] = False
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
 
-    if context.user_data.get("waiting_for_2fa"):
-        context.user_data["waiting_for_2fa"] = False
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_2fa"):
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
         secret_key = text.strip().replace(" ", "")
         try:
             totp = pyotp.TOTP(secret_key)
             code = totp.now()
             remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
             refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret_key}")]])
-            await update.message.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
+            await msg.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
         except Exception:
-            await update.message.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
+            await msg.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
         return
 
-    if context.user_data.get("waiting_for_range"):
-        prov = context.user_data.get("waiting_for_range")
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range"):
+        prov = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range")
 
         if text.count("|") != 2:
-            await update.message.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
+            await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
             return
 
         parts = [p.strip() for p in text.split("|")]
@@ -2505,18 +2754,18 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         c_name, detected_flag = auto_detect_country_and_flag(country, range_val)
 
         saved_ok = await asyncio.to_thread(db_add_managed_range, service, c_name, detected_flag, range_val, prov)
-        context.user_data["waiting_for_range"] = None
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         invalidate_liveaccess_cache()
         await get_live_and_managed_ranges(force_refresh=True)
 
         if saved_ok:
-            await update.message.reply_text(
+            await msg.reply_text(
                 f"✅ **Successfully saved range!**\n📌 Service: `{service}`\n{detected_flag} Country: `{c_name}`\n🔢 Range: `{range_val}`",
                 parse_mode="Markdown",
                 reply_markup=get_main_keyboard(),
             )
         else:
-            await update.message.reply_text(
+            await msg.reply_text(
                 "❌ **Failed to save range to database.** Check Supabase configuration or logs.",
                 parse_mode="Markdown",
                 reply_markup=get_main_keyboard(),
@@ -2529,38 +2778,41 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r["service"])
         )))
         if not services:
-            await update.message.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
+            await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
             return
 
         keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}")] for srv in services]
-        await update.message.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+        await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif "Active Engine" in text:
-        await update.message.reply_text("⚡ Active delivery engines are online and ready.", parse_mode="Markdown")
+        await msg.reply_text("⚡ Active delivery engines are online and ready.", parse_mode="Markdown")
 
     elif "Live Feed" in text:
-        await update.message.reply_text("📭 Live feed monitor active.", parse_mode="Markdown")
+        await msg.reply_text("📭 Live feed monitor active.", parse_mode="Markdown")
 
     elif "Referrals" in text:
         bot_username = (await context.bot.get_me()).username
-        await update.message.reply_text(f"🎁 **Referral Link:**\n🔗 `https://t.me/{bot_username}?start={user_chat_id}`", parse_mode="Markdown")
+        await msg.reply_text(f"🎁 **Referral Link:**\n🔗 `https://t.me/{bot_username}?start={user_chat_id}`", parse_mode="Markdown")
 
     elif "My Profile" in text:
         user_nums = [info.get("number") for n, info in active_allocations.items() if info["chat_id"] == user_chat_id]
         nums_text = "\n".join([f"• `{num}`" for num in user_nums]) if user_nums else "None"
-        await update.message.reply_text(f"👤 **User Profile**\n\n🆔 ID: `{user_chat_id}`\n📱 Active Numbers:\n{nums_text}", parse_mode="Markdown")
+        await msg.reply_text(f"👤 **User Profile**\n\n🆔 ID: `{user_chat_id}`\n📱 Active Numbers:\n{nums_text}", parse_mode="Markdown")
 
     elif "2FA Online" in text:
-        context.user_data["waiting_for_2fa"] = True
-        await update.message.reply_text("🔐 **Send your 2FA Secret Key below:**", parse_mode="Markdown")
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
+        await msg.reply_text("🔐 **Send your 2FA Secret Key below:**", parse_mode="Markdown")
 
     elif "Support Hub" in text:
-        await update.message.reply_text(f"🎧 **Support Hub**\n\nContact support agent directly {SUPPORT_USERNAME}", parse_mode="Markdown")
+        await msg.reply_text(f"🎧 **Support Hub**\n\nContact support agent directly {SUPPORT_USERNAME}", parse_mode="Markdown")
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(context.error, Exception) and "Conflict" in str(context.error):
         logging.warning("Telegram getUpdates conflict detected. Ensure only one bot instance is running.")
+        return
+    if isinstance(context.error, BadRequest) and "url" in str(context.error).lower():
+        logging.warning(f"Invalid inline button URL skipped: {context.error}")
         return
     logging.error("Unhandled exception while handling update:", exc_info=context.error)
 
