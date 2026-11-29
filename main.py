@@ -1418,7 +1418,7 @@ async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = 
     bot_username = (bot_info.username or "").lstrip("@")
 
     first_row = [
-        InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code, style=random_btn_style())))
+        InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())
     ]
     if include_bot_button and bot_username:
         first_row.append(InlineKeyboardButton("🤖 Bot", url=f"https://t.me/{bot_username}", style=random_btn_style()))
@@ -1709,8 +1709,7 @@ async def maybe_broadcast_db_range_country_alert(
         [
             InlineKeyboardButton(
                 f"📱 Get Number ({db_range_val}, style=random_btn_style())",
-                callback_data=f"prov_{db_provider}_{db_range_val}",
-            )
+                callback_data=f"prov_{db_provider}_{db_range_val}", style=random_btn_style())
         ]
     ])
 
@@ -1762,7 +1761,7 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     dm_text = format_dm_otp_message(dummy_number, country_name, flag_icon)
     copy_keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"{code}", copy_text=CopyTextButton(text=str(code, style=random_btn_style())))]
+        [InlineKeyboardButton(f"{code}", copy_text=CopyTextButton(text=str(code)), style=random_btn_style())]
     ])
     await update.message.reply_text(dm_text, parse_mode="Markdown", reply_markup=copy_keyboard)
 
@@ -1879,7 +1878,7 @@ async def forward_otp_to_groups(
     if buttons_row_1:
         keyboard_rows.append(buttons_row_1)
     keyboard_rows.append([
-        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label, style=random_btn_style()))
+        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label, style=random_btn_style()), style=random_btn_style())
     ])
     group_keyboard = InlineKeyboardMarkup(keyboard_rows)
 
@@ -1926,7 +1925,7 @@ async def dispatch_consumer_loop(app):
             dm_text = format_dm_otp_message(target_number, country_name, flag_icon)
 
             dm_keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code, style=random_btn_style())))]
+                [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())]
             ])
 
             try:
@@ -2165,7 +2164,7 @@ async def fake_sms_generator_loop(app):
                             fake_dm_targets.append(alloc_item["chat_id"])
                     fake_dm_text = format_dm_otp_message(simulated_num, country_name, flag_icon)
                     fake_dm_keyboard = InlineKeyboardMarkup([
-                        [InlineKeyboardButton(f"{code_label}", copy_text=CopyTextButton(text=str(code_label, style=random_btn_style())))]
+                        [InlineKeyboardButton(f"{code_label}", copy_text=CopyTextButton(text=str(code_label)), style=random_btn_style())]
                     ])
                     for dm_uid in fake_dm_targets:
                         try:
@@ -2323,7 +2322,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         keyboard = [
-            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}, style=random_btn_style()) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}")]
+            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}, style=random_btn_style()) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
             for r in managed_ranges
         ]
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
@@ -2412,8 +2411,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         country_buttons = [
             InlineKeyboardButton(
                 f"{r['flag']} {r['country']} ({r['range']}, style=random_btn_style())",
-                callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}"
-            )
+                callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}", style=random_btn_style())
             for r in matching_ranges
         ]
         keyboard = [country_buttons[i:i + 2] for i in range(0, len(country_buttons), 2)]
@@ -2470,11 +2468,14 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         )
 
         allocated_results = []
-        await asyncio.sleep(0.3)
-        raw_allocs = await asyncio.gather(
+        await asyncio.sleep(0.2)
+        raw_allocs = list(await asyncio.gather(
             _allocate_single_provider_number(chosen_provider, selected_range),
             _allocate_single_provider_number(chosen_provider, selected_range),
-        )
+        ))
+        if not any(raw_allocs):
+            await asyncio.sleep(0.3)
+            raw_allocs.append(await _allocate_single_provider_number(chosen_provider, selected_range))
         seen_nums = set()
         for entry in raw_allocs:
             if entry:
@@ -2510,7 +2511,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
                     flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
                     number_copy_buttons.append(
-                        [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num, style=random_btn_style())))]
+                        [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num)), style=random_btn_style())]
                     )
 
             msg = (
