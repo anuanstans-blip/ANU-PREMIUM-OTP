@@ -1708,8 +1708,11 @@ async def maybe_broadcast_db_range_country_alert(
     alert_keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                f"📱 Get Number ({db_range_val}, style=random_btn_style())",
-                callback_data=f"prov_{db_provider}_{db_range_val}", style=random_btn_style())
+    f"📱 Get Number ({db_range_val})",      # 1st arg: label text ONLY
+    callback_data=f"prov_{db_provider}_{db_range_val}",
+    style=random_btn_style(),             # keyword arg: OUTSIDE the text
+)
+
         ]
     ])
 
