@@ -996,7 +996,10 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
 
 def detect_message_language(text: str) -> str:
-    """Detects language across global scripts and common words/phrases."""
+    """
+    Detects message language across world scripts (including Amharic/Ethiopic)
+    and Latin-script languages/OTP phrases.
+    """
     s = (text or "").strip()
     if not s:
         return "Unknown"
@@ -1013,24 +1016,84 @@ def detect_message_language(text: str) -> str:
         "Malayalam": len(re.findall(r"[\u0D00-\u0D7F]", s)),
         "Gujarati": len(re.findall(r"[\u0A80-\u0AFF]", s)),
         "Punjabi": len(re.findall(r"[\u0A00-\u0A7F]", s)),
+        "Odia": len(re.findall(r"[\u0B00-\u0B7F]", s)),
+        "Sinhala": len(re.findall(r"[\u0D80-\u0DFF]", s)),
         "Thai": len(re.findall(r"[\u0E00-\u0E7F]", s)),
-        "Georgian": len(re.findall(r"[\u10A0-\u10FF]", s)),
+        "Lao": len(re.findall(r"[\u0E80-\u0EFF]", s)),
+        "Khmer": len(re.findall(r"[\u1780-\u17FF\u19E0-\u19FF]", s)),
+        "Myanmar": len(re.findall(r"[\u1000-\u109F]", s)),
+        "Tibetan": len(re.findall(r"[\u0F00-\u0FFF]", s)),
+        "Georgian": len(re.findall(r"[\u10A0-\u10FF\u2D00-\u2D2F]", s)),
         "Armenian": len(re.findall(r"[\u0530-\u058F]", s)),
         "Hebrew": len(re.findall(r"[\u0590-\u05FF]", s)),
         "Greek": len(re.findall(r"[\u0370-\u03FF]", s)),
         "Hangul": len(re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", s)),
         "Hiragana/Katakana": len(re.findall(r"[\u3040-\u30FF]", s)),
         "CJK": len(re.findall(r"[\u4E00-\u9FFF]", s)),
+        "Cherokee": len(re.findall(r"[\u13A0-\u13FF\uAB70-\uABBF]", s)),
+        "Canadian Aboriginal": len(re.findall(r"[\u1400-\u167F]", s)),
+        "Mongolian": len(re.findall(r"[\u1800-\u18AF]", s)),
+        "N'Ko": len(re.findall(r"[\u07C0-\u07FF]", s)),
+        "Tifinagh": len(re.findall(r"[\u2D30-\u2D7F]", s)),
+        "Vai": len(re.findall(r"[\uA500-\uA63F]", s)),
     }
+
     top_script, top_cnt = max(script_counts.items(), key=lambda kv: kv[1])
-    if top_cnt >= 2:
+    if top_cnt >= 1:
+        # Distinguish specific languages inside shared scripts when clear markers exist
+        if top_script == "Amharic":
+            if re.search(r"[\u1270-\u1277\u12E8-\u12EF\u1360-\u1368]", s) and re.search(r"\b(ትግርኛ|ኮድ|መልእክት)\b", s):
+                return "Tigrinya"
+            return "Amharic"
+
+        if top_script == "Arabic":
+            if re.search(r"[\u0679\u0688\u0691\u0698\u06A9\u06AF\u06BA\u06BE\u06C1\u06CC\u06D2]", s):
+                return "Urdu"
+            if re.search(r"[\u067E\u0686\u0698\u06AF\u06A9\u06CC]", s) and not re.search(r"[\u0643\u064A\u0629]", s):
+                return "Persian"
+            return "Arabic"
+
+        if top_script == "Cyrillic":
+            if re.search(r"[іїєґІЇЄҐ]", s):
+                return "Ukrainian"
+            if re.search(r"[ўЎ]", s):
+                return "Belarusian"
+            if re.search(r"[ђћЂЋ]", s):
+                return "Serbian"
+            if re.search(r"[ќѓЌЃ]", s):
+                return "Macedonian"
+            if re.search(r"[ъЪ]", s) and re.search(r"\b(код|акаунт|потвърждение|вашият|е)\b", s.lower()):
+                return "Bulgarian"
+            return "Russian"
+
         script_map = {
-            "Cyrillic": "Russian",
             "Devanagari": "Hindi",
-            "Arabic": "Arabic",
+            "Bengali": "Bengali",
+            "Tamil": "Tamil",
+            "Telugu": "Telugu",
+            "Kannada": "Kannada",
+            "Malayalam": "Malayalam",
+            "Gujarati": "Gujarati",
+            "Punjabi": "Punjabi",
+            "Odia": "Odia",
+            "Sinhala": "Sinhala",
+            "Thai": "Thai",
+            "Lao": "Lao",
+            "Khmer": "Khmer",
+            "Myanmar": "Burmese",
+            "Tibetan": "Tibetan",
+            "Georgian": "Georgian",
+            "Armenian": "Armenian",
+            "Hebrew": "Hebrew",
+            "Greek": "Greek",
             "Hangul": "Korean",
             "Hiragana/Katakana": "Japanese",
             "CJK": "Chinese",
+            "Cherokee": "Cherokee",
+            "Mongolian": "Mongolian",
+            "N'Ko": "N'Ko",
+            "Tifinagh": "Tamazight",
+            "Vai": "Vai",
         }
         return script_map.get(top_script, top_script)
 
@@ -1050,6 +1113,14 @@ def detect_message_language(text: str) -> str:
         "Swahili": {"msimbo", "uthibitisho", "akaunti", "yako", "ni", "wa"},
         "German": {"dein", "bestatigungscode", "code", "konto", "sicherheit", "fur", "ist"},
         "Italian": {"il", "tuo", "codice", "di", "conferma", "verifica", "account", "sicurezza"},
+        "Dutch": {"jouw", "je", "code", "bevestigingscode", "verificatiecode", "account", "voor", "is", "veiligheid"},
+        "Polish": {"twoj", "kod", "potwierdzenia", "weryfikacyjny", "konto", "bezpieczenstwo", "logowania"},
+        "Romanian": {"codul", "tau", "de", "confirmare", "verificare", "cont", "securitate", "este"},
+        "Tagalog": {"ang", "iyong", "code", "beripikasyon", "kumpirmasyon", "account", "para", "sa"},
+        "Hausa": {"lambar", "tabbatarwa", "asusun", "ka", "na", "tsaro"},
+        "Yoruba": {"koodu", "ifidii", "akanti", "re", "fun", "aabo"},
+        "Igbo": {"koodu", "nkwenye", "akaunti", "gi", "maka", "nchedo"},
+        "Zulu": {"ikhodi", "yokuqinisekisa", "i-akhawunti", "yakho", "eyokuvikela"},
         "English": {"your", "is", "code", "confirmation", "verification", "login", "account", "security", "otp", "pin"},
     }
 
@@ -1062,7 +1133,6 @@ def detect_message_language(text: str) -> str:
             best_lang = lang
 
     return best_lang
-
 def extract_code(message_text: str) -> str:
     match = re.search(r"\b\d{4,8}\b", message_text or "")
     return match.group(0) if match else "No code found"
@@ -2408,11 +2478,19 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             await query.edit_message_text(f"⚠ No ranges found for service `{selected_service}`.", parse_mode="Markdown")
             return
 
+        seen_countries = set()
+        unique_country_ranges = []
+        for r in matching_ranges:
+            c_key = (r.get("country") or "").strip().lower()
+            if c_key and c_key not in seen_countries:
+                seen_countries.add(c_key)
+                unique_country_ranges.append(r)
+
         country_buttons = [
             InlineKeyboardButton(
-                f"{r['flag']} {r['country']} ({r['range']})",
+                f"{r['flag']} {r['country']}",
                 callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}", style=random_btn_style())
-            for r in matching_ranges
+            for r in unique_country_ranges
         ]
         keyboard = [country_buttons[i:i + 2] for i in range(0, len(country_buttons), 2)]
         keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())])
