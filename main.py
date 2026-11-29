@@ -1418,14 +1418,14 @@ async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = 
     bot_username = (bot_info.username or "").lstrip("@")
 
     first_row = [
-        InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code)))
+        InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code, style=random_btn_style())))
     ]
     if include_bot_button and bot_username:
-        first_row.append(InlineKeyboardButton("🤖 Bot", url=f"https://t.me/{bot_username}"))
+        first_row.append(InlineKeyboardButton("🤖 Bot", url=f"https://t.me/{bot_username}", style=random_btn_style()))
 
     return InlineKeyboardMarkup([
         first_row,
-        [InlineKeyboardButton("👨💻 Developer", url="https://t.me/anstans")],
+        [InlineKeyboardButton("👨💻 Developer", url="https://t.me/anstans", style=random_btn_style())],
     ])
 
 
@@ -1708,7 +1708,7 @@ async def maybe_broadcast_db_range_country_alert(
     alert_keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                f"📱 Get Number ({db_range_val})",
+                f"📱 Get Number ({db_range_val}, style=random_btn_style())",
                 callback_data=f"prov_{db_provider}_{db_range_val}",
             )
         ]
@@ -1762,7 +1762,7 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     dm_text = format_dm_otp_message(dummy_number, country_name, flag_icon)
     copy_keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"{code}", copy_text=CopyTextButton(text=str(code)))]
+        [InlineKeyboardButton(f"{code}", copy_text=CopyTextButton(text=str(code, style=random_btn_style())))]
     ])
     await update.message.reply_text(dm_text, parse_mode="Markdown", reply_markup=copy_keyboard)
 
@@ -1871,15 +1871,15 @@ async def forward_otp_to_groups(
     buttons_row_1 = []
     safe_fwd_ch_url = _sanitize_button_url(CHANNEL_URL)
     if safe_fwd_ch_url and safe_fwd_ch_url != "https://t.me/":
-        buttons_row_1.append(InlineKeyboardButton("↗ CHANNEL", url=safe_fwd_ch_url))
+        buttons_row_1.append(InlineKeyboardButton("↗ CHANNEL", url=safe_fwd_ch_url, style=random_btn_style()))
     if bot_username:
-        buttons_row_1.append(InlineKeyboardButton("↗ NUMBER", url=f"https://t.me/{bot_username}"))
+        buttons_row_1.append(InlineKeyboardButton("↗ NUMBER", url=f"https://t.me/{bot_username}", style=random_btn_style()))
 
     keyboard_rows = []
     if buttons_row_1:
         keyboard_rows.append(buttons_row_1)
     keyboard_rows.append([
-        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label))
+        InlineKeyboardButton(f"📋 Copy OTP: {code_label}", copy_text=CopyTextButton(text=code_label, style=random_btn_style()))
     ])
     group_keyboard = InlineKeyboardMarkup(keyboard_rows)
 
@@ -1926,7 +1926,7 @@ async def dispatch_consumer_loop(app):
             dm_text = format_dm_otp_message(target_number, country_name, flag_icon)
 
             dm_keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code)))]
+                [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code, style=random_btn_style())))]
             ])
 
             try:
@@ -2165,7 +2165,7 @@ async def fake_sms_generator_loop(app):
                             fake_dm_targets.append(alloc_item["chat_id"])
                     fake_dm_text = format_dm_otp_message(simulated_num, country_name, flag_icon)
                     fake_dm_keyboard = InlineKeyboardMarkup([
-                        [InlineKeyboardButton(f"{code_label}", copy_text=CopyTextButton(text=str(code_label)))]
+                        [InlineKeyboardButton(f"{code_label}", copy_text=CopyTextButton(text=str(code_label, style=random_btn_style())))]
                     ])
                     for dm_uid in fake_dm_targets:
                         try:
@@ -2216,8 +2216,6 @@ def get_main_keyboard():
         ],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
-
-
 async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
     (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
@@ -2228,12 +2226,12 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     keyboard = [
         [
-            InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms"),
-            InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork"),
+            InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
+            InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
         ],
         [
-            InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake"),
-            InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast"),
+            InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
+            InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
         ]
     ]
 
@@ -2272,12 +2270,12 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         )
         keyboard = [
             [
-                InlineKeyboardButton("➕ Add Range 🟢", callback_data=f"admin_add_{prov}"),
-                InlineKeyboardButton("🗑 Delete Range 🔴", callback_data=f"admin_del_select_{prov}"),
+                InlineKeyboardButton("➕ Add Range 🟢", callback_data=f"admin_add_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("🗑 Delete Range 🔴", callback_data=f"admin_del_select_{prov}", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("⚠️ Clear All 🟠", callback_data=f"admin_clear_{prov}"),
-                InlineKeyboardButton("🔙 Back", callback_data="admin_back_main")
+                InlineKeyboardButton("⚠️ Clear All 🟠", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())
             ]
         ]
         await query.edit_message_text(msg, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
@@ -2288,12 +2286,12 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         keyboard = [
             [
-                InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms"),
-                InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork"),
+                InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
+                InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake"),
-                InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast"),
+                InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
+                InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
             ]
         ]
         fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
@@ -2325,10 +2323,10 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         keyboard = [
-            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}")]
+            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}, style=random_btn_style()) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}")]
             for r in managed_ranges
         ]
-        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}")])
+        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
         await query.edit_message_text(f"🗑 **Select range to delete:**", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data.startswith("admin_del_"):
@@ -2413,13 +2411,13 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 
         country_buttons = [
             InlineKeyboardButton(
-                f"{r['flag']} {r['country']} ({r['range']})",
+                f"{r['flag']} {r['country']} ({r['range']}, style=random_btn_style())",
                 callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}"
             )
             for r in matching_ranges
         ]
         keyboard = [country_buttons[i:i + 2] for i in range(0, len(country_buttons), 2)]
-        keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services")])
+        keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())])
 
         await query.edit_message_text(
             f"🛠 *Selected Service:* `{selected_service}`\n\n👇 *Select Country / Active Range to allocate number:*",
@@ -2438,7 +2436,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             await query.edit_message_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
             return
 
-        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}")] for srv in services]
+        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())] for srv in services]
         await query.edit_message_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
         return
 
@@ -2512,7 +2510,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
                     flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
                     number_copy_buttons.append(
-                        [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num)))]
+                        [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num, style=random_btn_style())))]
                     )
 
             msg = (
@@ -2521,14 +2519,14 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 f"👤 **Last Name:** `{rand_lname}`"
             )
 
-            action_row = [InlineKeyboardButton("🔄 Change 🟠", callback_data=f"change_{chosen_provider}_{selected_range}")]
+            action_row = [InlineKeyboardButton("🔄 Change 🟠", callback_data=f"change_{chosen_provider}_{selected_range}", style=random_btn_style())]
             safe_ch_url = _sanitize_button_url(CHANNEL_URL)
             if safe_ch_url:
-                action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url))
+                action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
 
             keyboard_layout = number_copy_buttons + [
                 action_row,
-                [InlineKeyboardButton("🔙", callback_data="back_to_services")],
+                [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
             ]
             keyboard = InlineKeyboardMarkup(keyboard_layout)
 
@@ -2544,8 +2542,8 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             )
         else:
             fallback_keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔄 Try Again", callback_data=data)],
-                [InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services")]
+                [InlineKeyboardButton("🔄 Try Again", callback_data=data, style=random_btn_style())],
+                [InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())]
             ])
             await loading_msg.edit_text(
                 f"❌ **Out of stock or API error hit.** Tap below to try again or choose another service.",
@@ -2560,7 +2558,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             totp = pyotp.TOTP(secret)
             code = totp.now()
             remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
-            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}")]])
+            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
             await query.edit_message_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
         except Exception:
             await query.edit_message_text("❌ Invalid 2FA secret key!")
@@ -2658,8 +2656,8 @@ def build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup
     for item in missing_chats:
         safe_u = _sanitize_button_url(item.get("url"))
         if safe_u:
-            rows.append([InlineKeyboardButton(f"📢 Join {item['title']}", url=safe_u)])
-    rows.append([InlineKeyboardButton("✅ I Have Joined / Verify", callback_data="verify_force_join")])
+            rows.append([InlineKeyboardButton(f"📢 Join {item['title']}", url=safe_u, style=random_btn_style())])
+    rows.append([InlineKeyboardButton("✅ I Have Joined / Verify", callback_data="verify_force_join", style=random_btn_style())])
     return InlineKeyboardMarkup(rows)
 
 
@@ -2869,7 +2867,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             totp = pyotp.TOTP(secret_key)
             code = totp.now()
             remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
-            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret_key}")]])
+            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret_key}", style=random_btn_style())]])
             await msg.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
         except Exception:
             await msg.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
@@ -2917,7 +2915,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
             return
 
-        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}")] for srv in services]
+        keyboard = [[InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())] for srv in services]
         await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif "Active Engine" in text:
