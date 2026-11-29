@@ -17,7 +17,7 @@ from telegram import (
     InlineKeyboardMarkup,
     CopyTextButton,
 )
-from telegram.error import Forbidden, RetryAfter
+from telegram.error import Forbidden, RetryAfter, BadRequest
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -58,6 +58,57 @@ known_group_ids: set[int] = {
     for gid in _groups_raw.split(",")
     if gid.strip().lstrip("-").isdigit()
 }
+
+# Force-Join Channels & Groups Configuration
+# Format in env FORCE_JOIN_CHATS (JSON list or semicolon-separated entries):
+#   JSON: [{"chat_id": -1001234567890, "url": "https://t.me/+xxxx", "title": "Main Group"}]
+#   Text: -1001234567890|https://t.me/+xxxx|Main Group; @mychannel|https://t.me/mychannel|Main Channel
+# If FORCE_JOIN_CHATS is empty, falls back automatically to CHANNEL_CHAT_ID / CHANNEL_URL and tracked groups.
+def _load_force_join_chats() -> list[dict]:
+    raw = os.getenv("FORCE_JOIN_CHATS", "").strip(" '\"")
+    parsed: list[dict] = []
+    if raw:
+        if raw.startswith("["):
+            try:
+                items = json.loads(raw)
+                if isinstance(items, list):
+                    for idx, item in enumerate(items, start=1):
+                        if not isinstance(item, dict):
+                            continue
+                        cid_raw = str(item.get("chat_id", "")).strip()
+                        if not cid_raw:
+                            continue
+                        cid = int(cid_raw) if cid_raw.lstrip("-").isdigit() else cid_raw
+                        url = str(
+                            item.get("url")
+                            or (f"https://t.me/{cid_raw.lstrip('@')}" if isinstance(cid, str) else "")
+                        ).strip()
+                        title = str(item.get("title") or f"Channel / Group {idx}").strip()
+                        if url:
+                            parsed.append({"chat_id": cid, "url": url, "title": title})
+            except Exception as e:
+                logging.error(f"Failed to parse FORCE_JOIN_CHATS JSON: {e}")
+        else:
+            for idx, entry in enumerate(raw.split(";"), start=1):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                parts = [p.strip() for p in entry.split("|")]
+                cid_raw = parts[0]
+                if not cid_raw:
+                    continue
+                cid = int(cid_raw) if cid_raw.lstrip("-").isdigit() else cid_raw
+                url = parts[1] if len(parts) > 1 and parts[1] else (
+                    f"https://t.me/{cid_raw.lstrip('@')}" if isinstance(cid, str) else ""
+                )
+                title = parts[2] if len(parts) > 2 and parts[2] else f"Channel / Group {idx}"
+                if url:
+                    parsed.append({"chat_id": cid, "url": url, "title": title})
+    return parsed
+
+
+FORCE_JOIN_CHATS: list[dict] = _load_force_join_chats()
+FORCE_JOIN_ALLOWED_STATUSES = {"creator", "administrator", "member"}
 
 # Initialize Supabase Client
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY) if SUPABASE_URL and SUPABASE_KEY else None
@@ -1967,6 +2018,9 @@ async def _allocate_single_provider_number(provider: str, range_val: str) -> tup
 
 
 async def user_provision_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await enforce_force_join(update, context):
+        return
+
     query = update.callback_query
     data = query.data
     chat_id = query.message.chat_id
@@ -2136,6 +2190,185 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         await query.answer(f"OTP Copied: {otp_val}", show_alert=True)
 
 
+# --- Force-Join System Helpers ---
+
+async def _resolve_active_force_join_targets(bot) -> list[dict]:
+    """
+    Builds the active list of required channels and groups:
+    1. Uses FORCE_JOIN_CHATS if configured.
+    2. Otherwise automatically includes CHANNEL_CHAT_ID (with CHANNEL_URL) and all tracked groups
+       that have an invite link or public username.
+    """
+    if FORCE_JOIN_CHATS:
+        return list(FORCE_JOIN_CHATS)
+
+    targets: list[dict] = []
+    seen_cids: set = set()
+
+    if CHANNEL_CHAT_ID:
+        url = CHANNEL_URL if (CHANNEL_URL and CHANNEL_URL != "https://t.me/") else ""
+        title = "Official OTP Channel"
+        if not url:
+            try:
+                chat_obj = await bot.get_chat(CHANNEL_CHAT_ID)
+                title = chat_obj.title or title
+                if getattr(chat_obj, "username", None):
+                    url = f"https://t.me/{chat_obj.username}"
+                elif getattr(chat_obj, "invite_link", None):
+                    url = chat_obj.invite_link
+            except Exception as e:
+                logging.debug(f"Could not resolve CHANNEL_CHAT_ID invite link: {e}")
+        if url:
+            targets.append({"chat_id": CHANNEL_CHAT_ID, "url": url, "title": title})
+            seen_cids.add(CHANNEL_CHAT_ID)
+
+    for gid in await asyncio.to_thread(db_get_all_groups):
+        if not gid or gid in seen_cids:
+            continue
+        try:
+            chat_obj = await bot.get_chat(gid)
+            title = chat_obj.title or "Official Group"
+            url = ""
+            if getattr(chat_obj, "username", None):
+                url = f"https://t.me/{chat_obj.username}"
+            elif getattr(chat_obj, "invite_link", None):
+                url = chat_obj.invite_link
+            else:
+                try:
+                    url = await bot.export_chat_invite_link(gid)
+                except Exception:
+                    url = ""
+            if url:
+                targets.append({"chat_id": gid, "url": url, "title": title})
+                seen_cids.add(gid)
+        except Exception as e:
+            logging.debug(f"Skipping group {gid} in force-join resolution: {e}")
+
+    return targets
+
+
+async def get_missing_force_join_chats(bot, user_id: int) -> list[dict]:
+    """Returns required channels/groups that user_id has not joined yet."""
+    if ADMIN_ID != 0 and user_id == ADMIN_ID:
+        return []
+
+    targets = await _resolve_active_force_join_targets(bot)
+    if not targets:
+        return []
+
+    missing: list[dict] = []
+    for item in targets:
+        chat_id = item["chat_id"]
+        try:
+            member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+            status = getattr(member, "status", "")
+            is_restricted_member = status == "restricted" and bool(getattr(member, "is_member", False))
+            if status not in FORCE_JOIN_ALLOWED_STATUSES and not is_restricted_member:
+                missing.append(item)
+        except (BadRequest, Forbidden) as e:
+            logging.warning(f"[force-join] Membership check failed for chat={chat_id}, user={user_id}: {e}")
+            missing.append(item)
+        except Exception as e:
+            logging.error(f"[force-join] Unexpected error checking chat={chat_id}, user={user_id}: {e}")
+    return missing
+
+
+def build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(f"📢 Join {item['title']}", url=item["url"])]
+        for item in missing_chats
+    ]
+    rows.append([InlineKeyboardButton("✅ I Have Joined / Verify", callback_data="verify_force_join")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def enforce_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """
+    Checks force-join requirement for private chats.
+    Returns True if user has joined all required channels & groups, False if blocked.
+    """
+    chat = update.effective_chat
+    user = update.effective_user
+    if not chat or not user or chat.type != "private":
+        return True
+
+    missing = await get_missing_force_join_chats(context.bot, user.id)
+    if not missing:
+        return True
+
+    prompt_text = (
+        "🔒 **Access Locked — Join Required Channels & Groups**\n\n"
+        "You must join all available channels and groups below before using this bot.\n\n"
+        "👇 *Tap each button to join, then tap* **✅ I Have Joined / Verify**:"
+    )
+    kb = build_force_join_keyboard(missing)
+
+    if update.callback_query:
+        await update.callback_query.answer("⚠️ Please join all required channels & groups first!", show_alert=True)
+        try:
+            await update.callback_query.message.edit_text(
+                prompt_text,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
+        except Exception:
+            await context.bot.send_message(
+                chat_id=chat.id,
+                text=prompt_text,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
+    elif update.message:
+        await update.message.reply_text(
+            prompt_text,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
+    return False
+
+
+async def verify_force_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    user = query.from_user
+    missing = await get_missing_force_join_chats(context.bot, user.id)
+    if missing:
+        await query.answer("❌ You still haven't joined all required channels & groups!", show_alert=True)
+        prompt_text = (
+            "🔒 **Access Locked — Join Required Channels & Groups**\n\n"
+            "You still need to join the remaining channels/groups below:\n\n"
+            "👇 *Join them all, then tap* **✅ I Have Joined / Verify**:"
+        )
+        try:
+            await query.message.edit_text(
+                prompt_text,
+                parse_mode="Markdown",
+                reply_markup=build_force_join_keyboard(missing),
+            )
+        except Exception:
+            pass
+        return
+
+    await query.answer("✅ Verified! Welcome!", show_alert=False)
+    user_name = user.first_name or "User"
+    asyncio.create_task(asyncio.to_thread(db_add_user, user.id))
+    try:
+        await query.message.delete()
+    except Exception:
+        pass
+    welcome_msg = (
+        f"✅ **Verification Successful!**\n\n"
+        f"👋 *ANU PREMIUM OTP BOT*\n\n"
+        f"Welcome, *{user_name}*! 👋\n\n"
+        f"Need help or want to add a working number? Contact support: {SUPPORT_USERNAME}"
+    )
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text=welcome_msg,
+        parse_mode="Markdown",
+        reply_markup=get_main_keyboard(),
+    )
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["waiting_for_range"] = None
     context.user_data["waiting_for_broadcast"] = False
@@ -2143,6 +2376,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     user_name = update.effective_user.first_name or "User"
     asyncio.create_task(asyncio.to_thread(db_add_user, user_id))
+
+    if not await enforce_force_join(update, context):
+        return
 
     welcome_msg = (
         f"👋 *ANU PREMIUM OTP BOT*\n\n"
@@ -2166,6 +2402,8 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         asyncio.create_task(asyncio.to_thread(db_add_group, chat.id))
     else:
         asyncio.create_task(asyncio.to_thread(db_add_user, user_chat_id))
+        if not await enforce_force_join(update, context):
+            return
 
     if context.user_data.get("waiting_for_broadcast"):
         context.user_data["waiting_for_broadcast"] = False
@@ -2366,6 +2604,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("admin", cmd_admin))
     app.add_handler(CommandHandler("test_sms", cmd_test_sms))
 
+    app.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^admin_"))
     app.add_handler(CallbackQueryHandler(user_provision_callback_handler, pattern="^(get_srv_|back_to_services|prov_|change_|refresh_2fa_|copy_otp_)"))
 
