@@ -973,11 +973,11 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW"
+            return "📱 Facebook official"
         if "jmnxnpjfprl" in lower_msg:
-            return "📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL"
+            return "📱 Massanger"
         if "h29q+fsn4sr" in lower_msg:
-            return "🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr"
+            return "🔹 Fb lite"
         if (
             "m.facebook.com" in lower_msg
             or "fb-" in lower_msg
