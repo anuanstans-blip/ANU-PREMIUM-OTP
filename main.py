@@ -973,7 +973,7 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 Facebook official"
+            return "📱 Fb official"
         if "jmnxnpjfprl" in lower_msg:
             return "📱 Massanger"
         if "h29q+fsn4sr" in lower_msg:
@@ -1470,6 +1470,8 @@ def _format_html_table_fallback(
     parts.append(table_html)
     if safe_detail:
         parts.append(f"✅ <code>{safe_detail}</code>")
+    if language_line:
+        parts.append(f"🌐 <b>Language:</b> <code>{html.escape(language_line)}</code>")
     return chr(10).join(parts)
 
 
@@ -1776,10 +1778,12 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"❤ {'CODE':<{col1_w}} | {code_label}",
         ])
         channel_detail_line = format_otp_detail_line(sender_label, dummy_message)
+        detected_lang = detect_message_language(dummy_message)
         channel_text = (
             f"📢 *{sender_label} • OTP • RCV*\n"
             f"```text\n{channel_table_block}\n```\n"
-            f"✅ `{channel_detail_line}`"
+            f"✅ `{channel_detail_line}`\n"
+            f"🌐 *Language:* `{detected_lang}`"
         )
         channel_keyboard = await build_channel_keyboard(context.bot, code, include_bot_button=True)
         try:
@@ -1796,6 +1800,7 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 detail_line=channel_detail_line,
                 fallback_text=channel_text,
                 reply_markup=channel_keyboard,
+                language_line=detected_lang,
             )
             if not sent_ok:
                 raise RuntimeError("Telegram rejected channel message")
@@ -2125,10 +2130,12 @@ async def fake_sms_generator_loop(app):
                         f"❤ {'CODE':<{col1_w}} | {code_label}",
                     ])
                     fake_detail_line = format_otp_detail_line(sender_label, msg_text)
+                    detected_lang = detect_message_language(msg_text)
                     channel_text = (
                         f"📢 *{sender_label} • OTP • RCV*\n"
                         f"```text\n{fake_table_block}\n```\n"
-                        f"✅ `{fake_detail_line}`"
+                        f"✅ `{fake_detail_line}`\n"
+                        f"🌐 *Language:* `{detected_lang}`"
                     )
                     channel_keyboard = await build_channel_keyboard(app.bot, otp, include_bot_button=True)
                     try:
@@ -2145,6 +2152,7 @@ async def fake_sms_generator_loop(app):
                             detail_line=fake_detail_line,
                             fallback_text=channel_text,
                             reply_markup=channel_keyboard,
+                            language_line=detected_lang,
                         )
                     except Exception as err:
                         logging.error(f"Failed to post simulated SMS: {err}")
