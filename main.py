@@ -897,6 +897,8 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
+        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
+
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
@@ -978,11 +980,11 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 Facebook official"
+            return "📱 FB official APK"
         if "jmnxnpjfprl" in lower_msg:
-            return "📱 Massanger"
+            return "📱 Massanger APK"
         if "h29q+fsn4sr" in lower_msg:
-            return "🔹 Fb lite"
+            return "🔹 Fb lite APK"
         if (
             "m.facebook.com" in lower_msg
             or "fb-" in lower_msg
