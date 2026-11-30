@@ -897,8 +897,6 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
-
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
@@ -2201,9 +2199,84 @@ async def forward_otp_to_groups(
         await asyncio.sleep(0.04)
 
 
+async def _broadcast_otp_fanout(
+    app,
+    target_number: str,
+    country_name: str,
+    flag_icon: str,
+    otp_code: str,
+    sender: str,
+    msg_text: str,
+):
+    """Handles channel post, group forwarding, and country broadcast after the user DM is sent."""
+    if CHANNEL_CHAT_ID:
+        masked_num = mask_phone_number(target_number)
+        sender_label = (sender or "OTP").strip()
+        country_label = (country_name or "Unknown").strip()
+        flag_label = (flag_icon or "🌐").strip()
+        code_label = str(otp_code or "").strip()
+        sms_body = (msg_text or "").strip()
+
+        col1_w = 8
+        channel_table_block = "\n".join([
+            f"» {'NUMBER':<{col1_w}} | {masked_num}",
+            f"🌐 {'COUNTRY':<{col1_w}} | {flag_label} {country_label}",
+            f"❤ {'CODE':<{col1_w}} | {code_label}",
+        ])
+        channel_detail_line = format_otp_detail_line(sender_label, sms_body)
+        detected_lang = detect_message_language(sms_body)
+        channel_text = (
+            f"📢 *{sender_label} • OTP • RCV*\n"
+            f"```text\n{channel_table_block}\n```\n"
+            f"✅ `{channel_detail_line}`\n"
+            f"🌐 *Language:* `{detected_lang}`"
+        )
+        channel_keyboard = await build_channel_keyboard(app.bot, otp_code, include_bot_button=True)
+        try:
+            consumer_rows_spec = [
+                ("»", "NUMBER", masked_num),
+                ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
+                ("❤", "CODE", code_label),
+            ]
+            await _send_native_table_or_fallback(
+                bot=app.bot,
+                chat_id=CHANNEL_CHAT_ID,
+                header_title=f"📢 {sender_label} • OTP • RCV",
+                rows_spec=consumer_rows_spec,
+                detail_line=channel_detail_line,
+                fallback_text=channel_text,
+                reply_markup=channel_keyboard,
+                language_line=detected_lang,
+            )
+        except Exception as err:
+            logging.error(f"Failed to post to channel: {err}")
+
+    await asyncio.gather(
+        forward_otp_to_groups(
+            app=app,
+            target_number=target_number,
+            country_name=country_name,
+            flag_icon=flag_icon,
+            sender=sender,
+            otp_code=otp_code,
+            msg_text=msg_text,
+        ),
+        maybe_broadcast_db_range_country_alert(
+            app=app,
+            target_number=target_number,
+            country_name=country_name,
+            flag_icon=flag_icon,
+            sender=sender,
+            otp_code=otp_code,
+            msg_text=msg_text,
+        ),
+        return_exceptions=True,
+    )
+
+
 # --- Non-Blocking Dispatch Consumer Queue ---
 async def dispatch_consumer_loop(app):
-    """Permanently drains the queue and sends messages instantly."""
+    """Permanently drains the queue, prioritizing the user DM before channel and group broadcasts."""
     while True:
         try:
             item = await otp_dispatch_queue.get()
@@ -2220,81 +2293,33 @@ async def dispatch_consumer_loop(app):
             user_chat_id = allocation_info["chat_id"]
             country_name = allocation_info["country"]
             flag_icon = allocation_info["flag"]
-            user_fname = allocation_info.get("first_name", "User")
 
             dm_text = format_dm_otp_message(target_number, country_name, flag_icon)
-
             dm_keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())]
             ])
 
+            # 1. Send direct message to the user first so they receive the OTP immediately
             try:
-                await app.bot.send_message(chat_id=user_chat_id, text=dm_text, parse_mode="Markdown", reply_markup=dm_keyboard)
+                await app.bot.send_message(
+                    chat_id=user_chat_id,
+                    text=dm_text,
+                    parse_mode="Markdown",
+                    reply_markup=dm_keyboard,
+                )
             except Exception as e:
                 logging.error(f"Error sending DM: {e}")
 
-            if CHANNEL_CHAT_ID:
-                masked_num = mask_phone_number(target_number)
-                sender_label = (sender or "OTP").strip()
-                country_label = (country_name or "Unknown").strip()
-                flag_label = (flag_icon or "🌐").strip()
-                code_label = str(otp_code or "").strip()
-                sms_body = (msg_text or "").strip()
-
-                col1_w = 8
-                channel_table_block = "\n".join([
-                    f"» {'NUMBER':<{col1_w}} | {masked_num}",
-                    f"🌐 {'COUNTRY':<{col1_w}} | {flag_label} {country_label}",
-                    f"❤ {'CODE':<{col1_w}} | {code_label}",
-                ])
-                channel_detail_line = format_otp_detail_line(sender_label, sms_body)
-                detected_lang = detect_message_language(sms_body)
-                channel_text = (
-                    f"📢 *{sender_label} • OTP • RCV*\n"
-                    f"```text\n{channel_table_block}\n```\n"
-                    f"✅ `{channel_detail_line}`\n"
-                    f"🌐 *Language:* `{detected_lang}`"
-                )
-                channel_keyboard = await build_channel_keyboard(app.bot, otp_code, include_bot_button=True)
-                try:
-                    consumer_rows_spec = [
-                        ("»", "NUMBER", masked_num),
-                        ("🌐", "COUNTRY", f"{flag_label} {country_label}"),
-                        ("❤", "CODE", code_label),
-                    ]
-                    await _send_native_table_or_fallback(
-                        bot=app.bot,
-                        chat_id=CHANNEL_CHAT_ID,
-                        header_title=f"📢 {sender_label} • OTP • RCV",
-                        rows_spec=consumer_rows_spec,
-                        detail_line=channel_detail_line,
-                        fallback_text=channel_text,
-                        reply_markup=channel_keyboard,
-                        language_line=detected_lang,
-                    )
-                except Exception as err:
-                    logging.error(f"Failed to post to channel: {err}")
-
+            # 2. Run channel post, group forwarding, and country alert in the background
+            #    so the queue immediately drains the next user's DM without waiting
             asyncio.create_task(
-                forward_otp_to_groups(
+                _broadcast_otp_fanout(
                     app=app,
                     target_number=target_number,
                     country_name=country_name,
                     flag_icon=flag_icon,
-                    sender=sender,
                     otp_code=otp_code,
-                    msg_text=msg_text,
-                )
-            )
-
-            asyncio.create_task(
-                maybe_broadcast_db_range_country_alert(
-                    app=app,
-                    target_number=target_number,
-                    country_name=country_name,
-                    flag_icon=flag_icon,
                     sender=sender,
-                    otp_code=otp_code,
                     msg_text=msg_text,
                 )
             )
