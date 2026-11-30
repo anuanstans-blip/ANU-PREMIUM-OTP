@@ -897,8 +897,6 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
-
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
@@ -980,11 +978,11 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 FB official APK"
+            return "📱 Facebook official"
         if "jmnxnpjfprl" in lower_msg:
-            return "📱 Massanger APK"
+            return "📱 Massanger"
         if "h29q+fsn4sr" in lower_msg:
-            return "🔹 Fb lite APK"
+            return "🔹 Fb lite"
         if (
             "m.facebook.com" in lower_msg
             or "fb-" in lower_msg
@@ -1270,20 +1268,41 @@ class MKNetworkClient:
         return {"meta": {"code": -500, "status": "error"}}
 
     async def get_number(self, range_val: str) -> dict:
-        try:
-            payload = {"range": range_val}
-            response = await self.client.post(
-                f"{self.base_url}/getnum/number",
-                headers=self.headers,
-                json=payload,
-            )
-            print(f"MKNetwork getnum Response [{response.status_code}]: {response.text}")
-            if response.status_code != 200:
-                return {"meta": {"code": response.status_code, "status": "error"}}
-            return response.json()
-        except Exception as e:
-            print(f"MKNetwork getnum Exception: {e}")
-            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+        clean_range = (range_val or "").strip()
+        payload = {"range": clean_range}
+        last_err = ""
+        for endpoint in ("/getnum/number", "/getnum"):
+            try:
+                response = await self.client.post(
+                    f"{self.base_url}{endpoint}",
+                    headers=self.headers,
+                    json=payload,
+                )
+                print(f"MKNetwork {endpoint} Response [{response.status_code}]: {response.text}")
+                if response.status_code == 404 and endpoint == "/getnum/number":
+                    continue
+                if response.status_code != 200:
+                    last_err = f"HTTP {response.status_code}"
+                    if endpoint == "/getnum/number":
+                        continue
+                    return {"meta": {"code": response.status_code, "status": "error", "error": last_err}}
+                data = response.json()
+                if isinstance(data, dict):
+                    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                    raw_code = meta.get("code", data.get("code"))
+                    status_str = str(meta.get("status") or data.get("status") or "").lower()
+                    if raw_code is None and (status_str in ("success", "ok", "") or data.get("success") is True):
+                        if "data" in data or "number" in data or "full_number" in data or "rows" in data:
+                            meta["code"] = 200
+                    data["meta"] = meta
+                return data
+            except Exception as e:
+                last_err = str(e)
+                print(f"MKNetwork {endpoint} Exception: {e}")
+                if endpoint == "/getnum/number":
+                    continue
+                return {"meta": {"code": -500, "status": "error", "error": last_err}}
+        return {"meta": {"code": -500, "status": "error", "error": last_err}}
 
     async def check_status(self, request_ids: list[int]) -> dict:
         if not request_ids:
@@ -2742,17 +2761,32 @@ async def _allocate_single_provider_number(provider: str, range_val: str) -> tup
     """Requests one number from ZebraSMS or MK Network v3 and normalizes the result."""
     if provider == "mknetwork" and mknetwork_client:
         res = await mknetwork_client.get_number(range_val=range_val)
-        if isinstance(res, dict) and res.get("meta", {}).get("code") == 200:
-            row = res.get("data")
-            if isinstance(row, list) and row:
-                row = row[0]
-            if isinstance(row, dict):
-                num_val = row.get("number") or (f"+{row['full_number']}" if row.get("full_number") else None)
-                req_id = row.get("request_id")
-                country_val = row.get("country")
-                if num_val:
-                    alloc_key = f"mk_{req_id}" if req_id is not None else num_val
-                    return alloc_key, num_val, country_val, int(req_id) if req_id is not None else None
+        if isinstance(res, dict):
+            meta_code = res.get("meta", {}).get("code")
+            if meta_code in (200, 0) or res.get("success") is True:
+                row = res.get("data")
+                if isinstance(row, dict) and isinstance(row.get("rows"), list) and row["rows"]:
+                    row = row["rows"][0]
+                elif isinstance(row, list) and row:
+                    row = row[0]
+                elif not isinstance(row, dict):
+                    row = res
+                if isinstance(row, dict):
+                    num_val = (
+                        row.get("number")
+                        or (f"+{row['full_number']}" if row.get("full_number") else None)
+                        or row.get("phone")
+                    )
+                    req_id = row.get("request_id") or row.get("id") or res.get("request_id")
+                    country_val = row.get("country") or res.get("country")
+                    if num_val:
+                        num_str = str(num_val).strip()
+                        if not num_str.startswith("+") and num_str.isdigit():
+                            num_str = f"+{num_str}"
+                        req_int = int(req_id) if req_id is not None and str(req_id).isdigit() else None
+                        digits_clean = re.sub(r"\D", "", num_str)
+                        alloc_key = f"mk_{req_int}" if req_int is not None else f"mk_{digits_clean or num_str}"
+                        return alloc_key, num_str, country_val, req_int
         return None
 
     if provider == "zenex" and zenex_client:
@@ -3290,7 +3324,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         parts = [p.strip() for p in text.split("|")]
         service = parts[0]
         country = parts[1]
-        range_val = parts[2]
+        range_val = re.sub(r"\s+", "", parts[2])
 
         c_name, detected_flag = auto_detect_country_and_flag(country, range_val)
 
