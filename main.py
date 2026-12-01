@@ -978,9 +978,9 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "📱 Facebook official"
+            return "🔹 FB official"
         if "jmnxnpjfprl" in lower_msg:
-            return "📱 Massanger"
+            return "🔹 Massanger"
         if "h29q+fsn4sr" in lower_msg:
             return "🔹 Fb lite"
         if (
@@ -1002,77 +1002,125 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
 def detect_message_language(text: str) -> str:
     """
-    Detects message language across world scripts (including Amharic/Ethiopic)
+    Detects message language across all world scripts (including Arabic, Persian,
+    Urdu, Pashto, Kurdish, Sindhi, Amharic/Tigrinya, Cyrillic, Indic, CJK, etc.)
     and Latin-script languages/OTP phrases.
     """
+    import unicodedata
+
     s = (text or "").strip()
     if not s:
         return "Unknown"
 
+    # Strip technical OTP boilerplate (app hashes like Laz+nxCarLW, URLs, digits)
+    # so random hash characters or domain names do not skew script/language detection.
+    cleaned_for_script = re.sub(r"<#>", " ", s)
+    cleaned_for_script = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", cleaned_for_script)
+    cleaned_for_script = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned_for_script)
+
     script_counts = {
-        "Amharic": len(re.findall(r"[\u1200-\u137F]", s)),
-        "Arabic": len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", s)),
-        "Cyrillic": len(re.findall(r"[\u0400-\u04FF]", s)),
-        "Devanagari": len(re.findall(r"[\u0900-\u097F]", s)),
-        "Bengali": len(re.findall(r"[\u0980-\u09FF]", s)),
-        "Tamil": len(re.findall(r"[\u0B80-\u0BFF]", s)),
-        "Telugu": len(re.findall(r"[\u0C00-\u0C7F]", s)),
-        "Kannada": len(re.findall(r"[\u0C80-\u0CFF]", s)),
-        "Malayalam": len(re.findall(r"[\u0D00-\u0D7F]", s)),
-        "Gujarati": len(re.findall(r"[\u0A80-\u0AFF]", s)),
-        "Punjabi": len(re.findall(r"[\u0A00-\u0A7F]", s)),
-        "Odia": len(re.findall(r"[\u0B00-\u0B7F]", s)),
-        "Sinhala": len(re.findall(r"[\u0D80-\u0DFF]", s)),
-        "Thai": len(re.findall(r"[\u0E00-\u0E7F]", s)),
-        "Lao": len(re.findall(r"[\u0E80-\u0EFF]", s)),
-        "Khmer": len(re.findall(r"[\u1780-\u17FF\u19E0-\u19FF]", s)),
-        "Myanmar": len(re.findall(r"[\u1000-\u109F]", s)),
-        "Tibetan": len(re.findall(r"[\u0F00-\u0FFF]", s)),
-        "Georgian": len(re.findall(r"[\u10A0-\u10FF\u2D00-\u2D2F]", s)),
-        "Armenian": len(re.findall(r"[\u0530-\u058F]", s)),
-        "Hebrew": len(re.findall(r"[\u0590-\u05FF]", s)),
-        "Greek": len(re.findall(r"[\u0370-\u03FF]", s)),
-        "Hangul": len(re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", s)),
-        "Hiragana/Katakana": len(re.findall(r"[\u3040-\u30FF]", s)),
-        "CJK": len(re.findall(r"[\u4E00-\u9FFF]", s)),
-        "Cherokee": len(re.findall(r"[\u13A0-\u13FF\uAB70-\uABBF]", s)),
-        "Canadian Aboriginal": len(re.findall(r"[\u1400-\u167F]", s)),
-        "Mongolian": len(re.findall(r"[\u1800-\u18AF]", s)),
-        "N'Ko": len(re.findall(r"[\u07C0-\u07FF]", s)),
-        "Tifinagh": len(re.findall(r"[\u2D30-\u2D7F]", s)),
-        "Vai": len(re.findall(r"[\uA500-\uA63F]", s)),
+        "Ethiopic": len(re.findall(r"[\u1200-\u137F\u1380-\u139F\u2D80-\u2DDF\uAB00-\uAB2F]", cleaned_for_script)),
+        "Arabic": len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", cleaned_for_script)),
+        "Cyrillic": len(re.findall(r"[\u0400-\u04FF\u0500-\u052F]", cleaned_for_script)),
+        "Devanagari": len(re.findall(r"[\u0900-\u097F]", cleaned_for_script)),
+        "Bengali": len(re.findall(r"[\u0980-\u09FF]", cleaned_for_script)),
+        "Tamil": len(re.findall(r"[\u0B80-\u0BFF]", cleaned_for_script)),
+        "Telugu": len(re.findall(r"[\u0C00-\u0C7F]", cleaned_for_script)),
+        "Kannada": len(re.findall(r"[\u0C80-\u0CFF]", cleaned_for_script)),
+        "Malayalam": len(re.findall(r"[\u0D00-\u0D7F]", cleaned_for_script)),
+        "Gujarati": len(re.findall(r"[\u0A80-\u0AFF]", cleaned_for_script)),
+        "Punjabi": len(re.findall(r"[\u0A00-\u0A7F]", cleaned_for_script)),
+        "Odia": len(re.findall(r"[\u0B00-\u0B7F]", cleaned_for_script)),
+        "Sinhala": len(re.findall(r"[\u0D80-\u0DFF]", cleaned_for_script)),
+        "Thai": len(re.findall(r"[\u0E00-\u0E7F]", cleaned_for_script)),
+        "Lao": len(re.findall(r"[\u0E80-\u0EFF]", cleaned_for_script)),
+        "Khmer": len(re.findall(r"[\u1780-\u17FF\u19E0-\u19FF]", cleaned_for_script)),
+        "Myanmar": len(re.findall(r"[\u1000-\u109F]", cleaned_for_script)),
+        "Tibetan": len(re.findall(r"[\u0F00-\u0FFF]", cleaned_for_script)),
+        "Georgian": len(re.findall(r"[\u10A0-\u10FF\u2D00-\u2D2F]", cleaned_for_script)),
+        "Armenian": len(re.findall(r"[\u0530-\u058F]", cleaned_for_script)),
+        "Hebrew": len(re.findall(r"[\u0590-\u05FF]", cleaned_for_script)),
+        "Greek": len(re.findall(r"[\u0370-\u03FF]", cleaned_for_script)),
+        "Hangul": len(re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", cleaned_for_script)),
+        "Hiragana/Katakana": len(re.findall(r"[\u3040-\u30FF]", cleaned_for_script)),
+        "CJK": len(re.findall(r"[\u4E00-\u9FFF]", cleaned_for_script)),
+        "Cherokee": len(re.findall(r"[\u13A0-\u13FF\uAB70-\uABBF]", cleaned_for_script)),
+        "Canadian Aboriginal": len(re.findall(r"[\u1400-\u167F]", cleaned_for_script)),
+        "Mongolian": len(re.findall(r"[\u1800-\u18AF]", cleaned_for_script)),
+        "N'Ko": len(re.findall(r"[\u07C0-\u07FF]", cleaned_for_script)),
+        "Tifinagh": len(re.findall(r"[\u2D30-\u2D7F]", cleaned_for_script)),
+        "Vai": len(re.findall(r"[\uA500-\uA63F]", cleaned_for_script)),
+        "Syriac": len(re.findall(r"[\u0700-\u074F]", cleaned_for_script)),
+        "Thaana": len(re.findall(r"[\u0780-\u07BF]", cleaned_for_script)),
     }
 
     top_script, top_cnt = max(script_counts.items(), key=lambda kv: kv[1])
     if top_cnt >= 1:
-        # Distinguish specific languages inside shared scripts when clear markers exist
-        if top_script == "Amharic":
-            if re.search(r"[\u1270-\u1277\u12E8-\u12EF\u1360-\u1368]", s) and re.search(r"\b(ትግርኛ|ኮድ|መልእክት)\b", s):
+        # Japanese mixes Kanji (CJK) with Hiragana/Katakana
+        if top_script == "CJK" and script_counts["Hiragana/Katakana"] >= 1:
+            return "Japanese"
+
+        # Distinguish specific languages inside shared scripts
+        if top_script == "Ethiopic":
+            if re.search(r"\b(ትግርኛ|ኮድ|መልእክት|ናይ|እዩ)\b", cleaned_for_script):
                 return "Tigrinya"
             return "Amharic"
 
         if top_script == "Arabic":
-            if re.search(r"[\u0679\u0688\u0691\u0698\u06A9\u06AF\u06BA\u06BE\u06C1\u06CC\u06D2]", s):
+            # Arabic-specific OTP vocabulary takes priority (since Persian/Urdu keyboards share letters like ک/ی)
+            arabic_words = re.search(
+                r"(رمز|التحقق|تأكيد|خاصتك|الخاص|بك|حسابك|فيسبوك|واتساب|تيليجرام|تسجيل|الدخول|لا تشارك|كود)",
+                cleaned_for_script,
+            )
+            has_arabic_only_letters = bool(re.search(r"[\u0629\u062B\u0630\u0636\u0638]", cleaned_for_script))
+
+            # Pashto-specific letters (ټ، ډ، ړ، ږ، ښ، ګ، ڼ، ی، ې، ۍ)
+            if re.search(r"[\u067C\u0689\u0693\u0696\u069A\u06AB\u06BC\u06D0\u06CD]", cleaned_for_script):
+                return "Pashto"
+            # Kurdish (Sorani) specific letters (ڵ، ۆ، ێ، ڕ، ڤ)
+            if re.search(r"[\u06B5\u06C6\u06CE\u0695\u06A4]", cleaned_for_script):
+                return "Kurdish"
+            # Sindhi specific implosive/aspirated letters
+            if re.search(r"[\u067B\u067D\u067F\u0680\u0683\u0684\u0687\u068A\u068D\u068F\u0699\u06A6\u06AA\u06B1\u06B3]", cleaned_for_script):
+                return "Sindhi"
+            # Urdu specific letters (ٹ، ڈ، ڑ، ں، ھ، ہ، ے) + Urdu OTP words
+            if re.search(r"[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06D2]", cleaned_for_script) or re.search(
+                r"(کوڈ|تصدیق|آپ کا|اکاؤنٹ|ہے)", cleaned_for_script
+            ):
                 return "Urdu"
-            if re.search(r"[\u067E\u0686\u0698\u06AF\u06A9\u06CC]", s) and not re.search(r"[\u0643\u064A\u0629]", s):
+            # Persian specific letters (پ، چ، ژ، گ) + Persian OTP words when not Arabic
+            if (
+                re.search(r"[\u067E\u0686\u0698\u06AF]", cleaned_for_script)
+                or re.search(r"(کد|تایید|تأیید|شما|حساب|است|ورود)", cleaned_for_script)
+            ) and not arabic_words and not has_arabic_only_letters:
                 return "Persian"
             return "Arabic"
 
         if top_script == "Cyrillic":
-            if re.search(r"[іїєґІЇЄҐ]", s):
+            if re.search(r"[іїєґІЇЄҐ]", cleaned_for_script):
                 return "Ukrainian"
-            if re.search(r"[ўЎ]", s):
+            if re.search(r"[ўЎ]", cleaned_for_script):
                 return "Belarusian"
-            if re.search(r"[ђћЂЋ]", s):
+            if re.search(r"[ђћЂЋ]", cleaned_for_script):
                 return "Serbian"
-            if re.search(r"[ќѓЌЃ]", s):
+            if re.search(r"[ќѓЌЃ]", cleaned_for_script):
                 return "Macedonian"
-            if re.search(r"[ъЪ]", s) and re.search(r"\b(код|акаунт|потвърждение|вашият|е)\b", s.lower()):
+            if re.search(r"[әғқңөұүһӘҒҚҢӨҰҮҺ]", cleaned_for_script):
+                return "Kazakh"
+            if re.search(r"[ъЪ]", cleaned_for_script) and re.search(
+                r"\b(код|акаунт|потвърждение|вашият|е|за)\b", cleaned_for_script.lower()
+            ):
                 return "Bulgarian"
             return "Russian"
 
+        if top_script == "Devanagari":
+            if re.search(r"\b(कोड|सत्यापन|तपाईंको|खाता|हो)\b", cleaned_for_script):
+                return "Nepali"
+            if re.search(r"\b(तुमचा|पडताळणी|खाते|आहे)\b", cleaned_for_script):
+                return "Marathi"
+            return "Hindi"
+
         script_map = {
-            "Devanagari": "Hindi",
             "Bengali": "Bengali",
             "Tamil": "Tamil",
             "Telugu": "Telugu",
@@ -1099,40 +1147,180 @@ def detect_message_language(text: str) -> str:
             "N'Ko": "N'Ko",
             "Tifinagh": "Tamazight",
             "Vai": "Vai",
+            "Syriac": "Syriac",
+            "Thaana": "Dhivehi",
         }
         return script_map.get(top_script, top_script)
 
-    cleaned = re.sub(r"<#>", " ", s)
-    cleaned = re.sub(r"https?://\S+|www\.\S+|\b[a-z0-9.-]+\.[a-z]{2,}\b", " ", cleaned.lower())
-    cleaned = re.sub(r"\b\d{3,8}\b", " ", cleaned)
-    tokens = set(re.findall(r"[a-zà-öø-ÿ]+", cleaned))
+    # Normalize accented Latin characters to ASCII base form for reliable keyword matching
+    # (e.g. "código" -> "codigo", "sécurité" -> "securite", "doğrulama" -> "dogrulama", "mã xác minh" -> "ma xac minh")
+    def _strip_accents(val: str) -> str:
+        val = val.replace("đ", "d").replace("Đ", "D").replace("ı", "i").replace("İ", "I")
+        val = val.replace("ø", "o").replace("Ø", "O").replace("ł", "l").replace("Ł", "L")
+        nfd = unicodedata.normalize("NFD", val)
+        return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
-    lang_keywords = {
-        "French": {"votre", "code", "confirmation", "facebook", "whatsapp", "verification", "compte", "est", "de", "connexion", "securite", "mot", "passe", "utilisez"},
-        "Spanish": {"tu", "codigo", "de", "confirmacion", "verificacion", "facebook", "whatsapp", "cuenta", "seguridad", "acceso", "es", "para"},
-        "Portuguese": {"seu", "codigo", "de", "confirmacao", "verificacao", "facebook", "whatsapp", "conta", "seguranca", "acesso", "e", "para"},
-        "Indonesian": {"kode", "verifikasi", "konfirmasi", "akun", "anda", "keamanan", "masuk", "adalah"},
-        "Malay": {"kod", "pengesahan", "verifikasi", "akaun", "anda", "keselamatan", "log"},
-        "Vietnamese": {"ma", "xac", "minh", "xac", "thuc", "tai", "khoan", "cua", "ban", "la"},
-        "Turkish": {"dogrulama", "kodu", "hesap", "guvenlik", "icin", "onay", "sifreniz"},
-        "Swahili": {"msimbo", "uthibitisho", "akaunti", "yako", "ni", "wa"},
-        "German": {"dein", "bestatigungscode", "code", "konto", "sicherheit", "fur", "ist"},
-        "Italian": {"il", "tuo", "codice", "di", "conferma", "verifica", "account", "sicurezza"},
-        "Dutch": {"jouw", "je", "code", "bevestigingscode", "verificatiecode", "account", "voor", "is", "veiligheid"},
-        "Polish": {"twoj", "kod", "potwierdzenia", "weryfikacyjny", "konto", "bezpieczenstwo", "logowania"},
-        "Romanian": {"codul", "tau", "de", "confirmare", "verificare", "cont", "securitate", "este"},
-        "Tagalog": {"ang", "iyong", "code", "beripikasyon", "kumpirmasyon", "account", "para", "sa"},
-        "Hausa": {"lambar", "tabbatarwa", "asusun", "ka", "na", "tsaro"},
-        "Yoruba": {"koodu", "ifidii", "akanti", "re", "fun", "aabo"},
-        "Igbo": {"koodu", "nkwenye", "akaunti", "gi", "maka", "nchedo"},
-        "Zulu": {"ikhodi", "yokuqinisekisa", "i-akhawunti", "yakho", "eyokuvikela"},
-        "English": {"your", "is", "code", "confirmation", "verification", "login", "account", "security", "otp", "pin"},
+    cleaned = re.sub(r"<#>", " ", s)
+    cleaned = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", cleaned)
+    cleaned = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d{3,8}\b", " ", cleaned)
+
+    raw_lower = cleaned.lower()
+    ascii_lower = _strip_accents(raw_lower)
+
+    raw_tokens = set(re.findall(r"[a-zà-öø-ÿā-žḁ-ỹ]+", raw_lower))
+    ascii_tokens = set(re.findall(r"[a-z]+", ascii_lower))
+    all_tokens = raw_tokens | ascii_tokens
+
+    # Distinctive diacritic/character cues before general keyword scoring
+    if re.search(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", raw_lower):
+        return "Vietnamese"
+    if re.search(r"[ğışçöü]", raw_lower) and (ascii_tokens & {"dogrulama", "kodu", "hesap", "guvenlik", "icin", "onay", "sifreniz", "kodunuz"}):
+        return "Turkish"
+    if "ß" in raw_lower or re.search(r"\b(bestätigungscode|sicherheitscode|dein|für|konto)\b", raw_lower):
+        return "German"
+    if re.search(r"[ąćęłńóśźż]", raw_lower) and (ascii_tokens & {"twoj", "kod", "potwierdzenia", "weryfikacyjny", "konto", "bezpieczenstwo"}):
+        return "Polish"
+    if re.search(r"[ășț]", raw_lower) and (ascii_tokens & {"codul", "tau", "confirmare", "verificare", "cont", "securitate"}):
+        return "Romanian"
+    if re.search(r"[čďěňřšťůž]", raw_lower) and (ascii_tokens & {"vas", "overovaci", "potvrzovaci", "kod", "ucet"}):
+        return "Czech"
+    if re.search(r"[őű]", raw_lower) and (ascii_tokens & {"ellenorzo", "megerosito", "kod", "fiok", "az"}):
+        return "Hungarian"
+
+    # Weighted language dictionaries:
+    # (distinctive_words: weight 3, common_words: weight 1)
+    lang_profiles = {
+        "English": (
+            {"your", "verification", "confirmation", "security", "login", "account", "otp", "pin", "share", "anyone", "expires"},
+            {"is", "code", "the", "for", "to", "do", "not"},
+        ),
+        "French": (
+            {"votre", "confirmation", "verification", "compte", "connexion", "securite", "utilisez", "partagez", "personne"},
+            {"code", "est", "de", "mot", "passe", "pour", "le", "la", "ne"},
+        ),
+        "Spanish": (
+            {"tu", "codigo", "confirmacion", "verificacion", "cuenta", "seguridad", "acceso", "compartas", "nadie"},
+            {"de", "es", "para", "el", "la", "no", "con"},
+        ),
+        "Portuguese": (
+            {"seu", "codigo", "confirmacao", "verificacao", "conta", "seguranca", "acesso", "compartilhe", "ninguem"},
+            {"de", "e", "para", "o", "a", "nao", "com"},
+        ),
+        "Indonesian": (
+            {"kode", "verifikasi", "konfirmasi", "akun", "anda", "keamanan", "masuk", "adalah", "jangan", "bagikan"},
+            {"untuk", "ini", "ke", "dengan"},
+        ),
+        "Malay": (
+            {"kod", "pengesahan", "verifikasi", "akaun", "anda", "keselamatan", "log", "jangan", "kongsi"},
+            {"untuk", "ini", "ke", "adalah"},
+        ),
+        "Vietnamese": (
+            {"ma", "xac", "minh", "thuc", "tai", "khoan", "cua", "ban", "bao", "mat", "khong", "chia", "se"},
+            {"la", "cho", "de", "dang", "nhap"},
+        ),
+        "Turkish": (
+            {"dogrulama", "kodu", "kodunuz", "hesap", "hesabiniz", "guvenlik", "onay", "sifreniz", "kimseyle", "paylasmayin"},
+            {"icin", "bu", "giris"},
+        ),
+        "German": (
+            {"dein", "ihr", "bestatigungscode", "verifizierungscode", "sicherheitscode", "konto", "sicherheit", "anmeldung", "teilen"},
+            {"code", "fur", "ist", "und", "nicht"},
+        ),
+        "Italian": (
+            {"tuo", "codice", "conferma", "verifica", "sicurezza", "accesso", "condividere", "nessuno"},
+            {"il", "di", "account", "per", "e", "non"},
+        ),
+        "Dutch": (
+            {"jouw", "uw", "bevestigingscode", "verificatiecode", "beveiligingscode", "veiligheid", "inloggen", "deel"},
+            {"je", "code", "account", "voor", "is", "niet"},
+        ),
+        "Polish": (
+            {"twoj", "potwierdzenia", "weryfikacyjny", "bezpieczenstwo", "logowania", "udostepniaj", "nikomu"},
+            {"kod", "konto", "do", "jest", "nie"},
+        ),
+        "Romanian": (
+            {"codul", "tau", "confirmare", "verificare", "cont", "securitate", "autentificare", "distribui"},
+            {"de", "este", "pentru", "nu"},
+        ),
+        "Czech": (
+            {"vas", "overovaci", "potvrzovaci", "ucet", "zabezpeceni", "prihlaseni", "nesdilejte"},
+            {"kod", "pro", "je"},
+        ),
+        "Slovak": (
+            {"vas", "overovaci", "potvrdzovaci", "ucet", "zabezpecenie", "prihlasenie", "nezdielajte"},
+            {"kod", "pre", "je"},
+        ),
+        "Hungarian": (
+            {"ellenorzo", "megerosito", "biztonsagi", "fiok", "bejelentkezes", "ossza"},
+            {"kod", "kodja", "az", "a", "ne"},
+        ),
+        "Swedish": (
+            {"din", "ditt", "verifieringskod", "bekraftelsekod", "sakerhetskod", "konto", "inloggning", "dela"},
+            {"kod", "ar", "for", "inte"},
+        ),
+        "Norwegian": (
+            {"din", "ditt", "bekreftelseskode", "verifiseringskode", "sikkerhetskode", "konto", "innlogging", "del"},
+            {"kode", "er", "for", "ikke"},
+        ),
+        "Danish": (
+            {"din", "dit", "bekraeftelseskode", "verifikationskode", "sikkerhedskode", "konto", "log", "del"},
+            {"kode", "er", "til", "ikke"},
+        ),
+        "Finnish": (
+            {"vahvistuskoodisi", "vahvistuskoodi", "turvakoodi", "tilisi", "kirjautuminen", "jaa"},
+            {"on", "koodi", "ja", "ala"},
+        ),
+        "Croatian": (
+            {"vas", "potvrdni", "verifikacijski", "sigurnosni", "racun", "prijavu", "dijelite"},
+            {"kod", "za", "je", "ne"},
+        ),
+        "Albanian": (
+            {"kodi", "juaj", "konfirmimit", "verifikimit", "sigurise", "llogarine", "ndani"},
+            {"eshte", "per", "mos"},
+        ),
+        "Swahili": (
+            {"msimbo", "uthibitisho", "akaunti", "yako", "usalama", "kuingia", "usishiriki"},
+            {"ni", "wa", "kwa", "na"},
+        ),
+        "Somali": (
+            {"koodhka", "xaqiijinta", "akoontaada", "amniga", "galitaanka", "la", "wadaagin"},
+            {"waa", "ka", "ee", "ha"},
+        ),
+        "Hausa": (
+            {"lambar", "tabbatarwa", "asusun", "tsaro", "shiga", "raba"},
+            {"ka", "na", "ta", "kada"},
+        ),
+        "Yoruba": (
+            {"koodu", "ifidii", "akanti", "aabo", "iwowole", "pin"},
+            {"re", "fun", "ni", "ma"},
+        ),
+        "Igbo": (
+            {"koodu", "nkwenye", "akaunti", "nchedo", "nbanye", "ekekorita"},
+            {"gi", "maka", "bu", "na"},
+        ),
+        "Zulu": (
+            {"ikhodi", "yokuqinisekisa", "eyokuvikela", "yakho", "ungabelani"},
+            {"yi", "nge", "kwe"},
+        ),
+        "Tagalog": (
+            {"iyong", "beripikasyon", "kumpirmasyon", "seguridad", "ibahagi", "kaninuman"},
+            {"ang", "code", "account", "para", "sa", "huwag"},
+        ),
+        "Uzbek": (
+            {"tasdiqlash", "kodi", "kodingiz", "hisob", "xavfsizlik", "kirish", "ulashmang"},
+            {"uchun", "bu"},
+        ),
+        "Azerbaijani": (
+            {"tesdiqleme", "kodu", "kodunuz", "hesab", "tehlukesizlik", "giris", "paylasmayin"},
+            {"ucun", "bu"},
+        ),
     }
 
     best_lang = "English"
     best_score = 0
-    for lang, kw_set in lang_keywords.items():
-        score = len(tokens & kw_set)
+    for lang, (distinct_set, common_set) in lang_profiles.items():
+        score = (len(all_tokens & distinct_set) * 3) + len(all_tokens & common_set)
         if score > best_score:
             best_score = score
             best_lang = lang
