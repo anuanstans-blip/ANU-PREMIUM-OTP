@@ -956,7 +956,7 @@ def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
     """
     Classifies incoming OTP source/app and formats a clean status/detail line:
-    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW'
+    - Official FB APK ('Laz+nxCarLW') -> '📱 FB official = 💬 is your Facebook code Laz+nxCarLW'
     - Messenger ('jMNXnpjFPrL') -> '📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL'
     - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr'
     - Browser / HBX / Fast Account / Browser Type App ->
@@ -978,9 +978,9 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 
     if is_facebook:
         if "laz+nxcarlw" in lower_msg:
-            return "🔹 FB official"
+            return "📱 Facebook official"
         if "jmnxnpjfprl" in lower_msg:
-            return "🔹 Massanger"
+            return "📱 Massanger"
         if "h29q+fsn4sr" in lower_msg:
             return "🔹 Fb lite"
         if (
@@ -1327,8 +1327,36 @@ def detect_message_language(text: str) -> str:
 
     return best_lang
 def extract_code(message_text: str) -> str:
-    match = re.search(r"\b\d{4,8}\b", message_text or "")
-    return match.group(0) if match else "No code found"
+    s = (message_text or "")
+    if not s.strip():
+        return "No code found"
+    # Remove <#>, URLs, and trailing app hash tokens (e.g. SIYRxKrru1t, Laz+nxCarLW)
+    # so digit sequences inside app hashes or URLs are never misread as OTP codes.
+    scrubbed = re.sub(r"<#>", " ", s)
+    scrubbed = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", scrubbed)
+    scrubbed = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9_])", " ", scrubbed)
+
+    # 1. Look for spaced or grouped digits (e.g., "793 797" -> "793797", "123-456" -> "123456")
+    #    especially near OTP/code keywords or as standalone groups.
+    for m in re.finditer(r"(?<!\d)(\d{2,4})[\s\-–—]+(\d{2,4})(?!\d)", scrubbed):
+        part1, part2 = m.group(1), m.group(2)
+        joined = f"{part1}{part2}"
+        # Skip if it looks like a date/time (e.g. 2026-12-02 or 17:26)
+        start_idx = m.start()
+        end_idx = m.end()
+        if start_idx > 0 and scrubbed[start_idx - 1] in "-:/":
+            continue
+        if end_idx < len(scrubbed) and scrubbed[end_idx] in "-:/":
+            continue
+        if 4 <= len(joined) <= 8:
+            return joined
+
+    # 2. Standard 4-8 digit standalone code
+    match = re.search(r"(?<!\d)\d{4,8}(?!\d)", scrubbed)
+    if match:
+        return match.group(0)
+
+    return "No code found"
 
 
 # --- ZebraSMS API Client ---
