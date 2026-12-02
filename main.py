@@ -2814,16 +2814,16 @@ def random_btn_style() -> str:
 def get_main_keyboard():
     keyboard = [
         [
-            KeyboardButton("📱 Get Number"),
-            KeyboardButton("⚡ Active Engine ⚡"),
+            KeyboardButton("📱 Get Number", style=random_btn_style()),
+            KeyboardButton("⚡ Active Engine ⚡", style=random_btn_style()),
         ],
         [
-            KeyboardButton("🌐 Live Feed"),
-            KeyboardButton("🎁 Referrals"),
+            KeyboardButton("🌐 Live Feed", style=random_btn_style()),
+            KeyboardButton("🎁 Referrals", style=random_btn_style()),
         ],
         [
-            KeyboardButton("🔐 2FA Online"),
-            KeyboardButton("🎧 Support Hub"),
+            KeyboardButton("🔐 2FA Online", style=random_btn_style()),
+            KeyboardButton("🎧 Support Hub", style=random_btn_style()),
         ],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
@@ -3087,7 +3087,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
@@ -3573,7 +3573,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
