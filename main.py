@@ -956,11 +956,12 @@ def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
     """
     Classifies incoming OTP source/app and formats a clean status/detail line:
-    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW'
-    - Messenger ('jMNXnpjFPrL') -> '📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL'
-    - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr'
-    - Browser / HBX / Fast Account / Browser Type App ->
-      '🌐 Via browser/HBX/Fast Account/Browser Type App = 💬 is your Facebook confirmation code m.facebook.com / START WITH FB-<Code> is your facebook code'
+    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official'
+    - Messenger ('jMNXnpjFPrL') -> '📱 Massanger'
+    - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite'
+    - Browser / HBX / Fast Account / Browser Type App -> '🌐 Web app'
+    - IG Lite APK ('GdDGcwrWHVm') -> '🔹 IG Lite apk'
+    - IG Official APK ('SIYRxKrru1t') -> '📱 IG Oficial apk'
     """
     raw = (msg_text or "").strip()
     lower_msg = raw.lower()
@@ -994,6 +995,20 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
             or "<#>" in lower_msg
         ):
             return "🌐 Web app"
+
+    is_instagram = (
+        ("instagram" in lower_msg)
+        or ("instagram" in lower_sender)
+        or (lower_sender in ("ig", "insta"))
+        or ("gddgcwrwhvm" in lower_msg)
+        or ("siyrxkrru1t" in lower_msg)
+    )
+
+    if is_instagram:
+        if "gddgcwrwhvm" in lower_msg:
+            return "🔹 IG Lite apk"
+        if "siyrxkrru1t" in lower_msg:
+            return "📱 IG Oficial apk"
 
     cleaned = " ".join(raw.split())
     return cleaned if cleaned else "OTP Received"
