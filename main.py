@@ -956,7 +956,7 @@ def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
     """
     Classifies incoming OTP source/app and formats a clean status/detail line:
-    - Official FB APK ('Laz+nxCarLW') -> '📱 FB official = 💬 is your Facebook code Laz+nxCarLW'
+    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW'
     - Messenger ('jMNXnpjFPrL') -> '📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL'
     - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr'
     - Browser / HBX / Fast Account / Browser Type App ->
@@ -2814,16 +2814,16 @@ def random_btn_style() -> str:
 def get_main_keyboard():
     keyboard = [
         [
-            KeyboardButton("📱 Get Number 🟢"),
+            KeyboardButton("📱 Get Number"),
             KeyboardButton("⚡ Active Engine ⚡"),
         ],
         [
-            KeyboardButton("🌐 Live Feed 🔵"),
-            KeyboardButton("🎁 Referrals 🟡"),
+            KeyboardButton("🌐 Live Feed"),
+            KeyboardButton("🎁 Referrals"),
         ],
         [
-            KeyboardButton("🔐 2FA Online 🟣"),
-            KeyboardButton("🎧 Support Hub 🔴"),
+            KeyboardButton("🔐 2FA Online"),
+            KeyboardButton("🎧 Support Hub"),
         ],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
@@ -2842,8 +2842,8 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
         ],
         [
-            InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
-            InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
+            InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
+            InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
         ]
     ]
 
@@ -2882,11 +2882,11 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         )
         keyboard = [
             [
-                InlineKeyboardButton("➕ Add Range 🟢", callback_data=f"admin_add_{prov}", style=random_btn_style()),
-                InlineKeyboardButton("🗑 Delete Range 🔴", callback_data=f"admin_del_select_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("➕ Add Range", callback_data=f"admin_add_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("🗑 Delete Range", callback_data=f"admin_del_select_{prov}", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("⚠️ Clear All 🟠", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("⚠️ Clear All", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
                 InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())
             ]
         ]
@@ -2903,8 +2903,8 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
-                InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
+                InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
+                InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
             ]
         ]
         fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
@@ -2936,7 +2936,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         keyboard = [
-            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
+            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']})", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
             for r in managed_ranges
         ]
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
@@ -3087,7 +3087,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"🛡️ {srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
@@ -3176,7 +3176,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 f"👤 **Last Name:** `{rand_lname}`"
             )
 
-            action_row = [InlineKeyboardButton("🔄 Change 🟠", callback_data=f"change_{chosen_provider}_{selected_range}", style=random_btn_style())]
+            action_row = [InlineKeyboardButton("🔄 Change", callback_data=f"change_{chosen_provider}_{selected_range}", style=random_btn_style())]
             safe_ch_url = _sanitize_button_url(CHANNEL_URL)
             if safe_ch_url:
                 action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
@@ -3573,7 +3573,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"🛡️ {srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
