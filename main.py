@@ -1966,6 +1966,16 @@ COUNTRY_FLAG_MAP = {
 
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
 
+        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
+
+        "st pierre & miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "st. pierre & miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "saint pierre & miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "st pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "spm": ("Saint Pierre and Miquelon", "🇵🇲"), "508": ("Saint Pierre and Miquelon", "🇵🇲"),
+
+
 
 
     # Oceania
