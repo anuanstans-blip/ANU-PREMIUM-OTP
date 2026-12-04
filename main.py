@@ -922,6 +922,12 @@ def em(key: str, default_fallback: str = "", category: str = "other") -> str:
     return safe_fb
 
 
+def _service_button_label(srv: str) -> str:
+    base = re.sub(r"\s*\[\d+\]\s*$", "", (srv or "")).strip().lower()
+    fb = custom_emoji_store["service"].get(base, {}).get("fallback", "🔹")
+    return f"{fb} {srv}"
+
+
 def em_service(service_name: str, default_icon: str = "🔹") -> str:
     base_name = re.sub(r"\s*\[\d+\]\s*$", "", (service_name or "")).strip().lower()
     if base_name in custom_emoji_store["service"]:
@@ -3564,7 +3570,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(_service_button_label(srv), callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
@@ -4079,11 +4085,11 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                 elif len(parts) >= 2 and parts[1].isdigit():
                     key_part = parts[0]
                     cid = parts[1]
-                    fb_emoji = key_part if cat == "other" else ("🌐" if cat == "flag" else "🔹")
+                    fb_emoji = "✨" if cat == "other" else ("🌐" if cat == "flag" else "🔹")
                 elif len(parts) >= 2 and parts[0].isdigit() and not parts[1].isdigit():
                     cid = parts[0]
                     key_part = parts[1]
-                    fb_emoji = key_part if cat == "other" else ("🌐" if cat == "flag" else "🔹")
+                    fb_emoji = "✨" if cat == "other" else ("🌐" if cat == "flag" else "🔹")
                 else:
                     continue
 
@@ -4187,7 +4193,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(_service_button_label(srv), callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
