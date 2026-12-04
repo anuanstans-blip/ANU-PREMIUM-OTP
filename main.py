@@ -27,7 +27,7 @@ CallbackQueryHandler,
 ContextTypes,
 filters,
 )
-# --- Configuration via Environment Variables ---
+​--- Configuration via Environment Variables ---
 ​TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(" '"")
 ​Safely parse ADMIN_ID, removing any accidental quotes or spaces
 ​_admin_raw = os.getenv("ADMIN_ID", "0").strip(" '"")
@@ -35,18 +35,18 @@ ADMIN_ID = int(_admin_raw) if _admin_raw.isdigit() else 0
 ​Safely parse CHANNEL_CHAT_ID (handling negative chat IDs for channels/groups)
 ​_channel_raw = os.getenv("CHANNEL_CHAT_ID", "0").strip(" '"")
 CHANNEL_CHAT_ID = int(_channel_raw) if _channel_raw.lstrip("-").isdigit() else 0
-​CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/").strip(" '"")
-​ZEBRASMS_API_KEY = os.getenv("ZEBRASMS_API_KEY", "Q32FDUSCCGF").strip(" '"")
+CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/").strip(" '"")
+ZEBRASMS_API_KEY = os.getenv("ZEBRASMS_API_KEY", "Q32FDUSCCGF").strip(" '"")
 ZEBRASMS_BASE_URL = os.getenv("ZEBRASMS_BASE_URL", "https://api.zebrasms.com/api/v1").strip(" '"")
-​MKNETWORK_API_KEY = os.getenv("MKNETWORK_API_KEY", "").strip(" '"")
+MKNETWORK_API_KEY = os.getenv("MKNETWORK_API_KEY", "").strip(" '"")
 MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://v1mknetwork.com/api/v3/public").strip(" '"")
-​ZENEX_API_KEY = os.getenv("ZENEX_API_KEY", "").strip(" '")
-ZENEX_CORE_BASE_URL = os.getenv("ZENEX_CORE_BASE_URL", "https://api.zenexnetwork.com").strip(" '")
-ZENEX_WEB_BASE_URL = os.getenv("ZENEX_WEB_BASE_URL", "https://www.zenexnetwork.com").strip(" '")
-​SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '"")
+ZENEX_API_KEY = os.getenv("ZENEX_API_KEY", "").strip(" '"")
+ZENEX_CORE_BASE_URL = os.getenv("ZENEX_CORE_BASE_URL", "https://api.zenexnetwork.com").strip(" '"")
+ZENEX_WEB_BASE_URL = os.getenv("ZENEX_WEB_BASE_URL", "https://www.zenexnetwork.com").strip(" '"")
+SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '"")
 SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" '"")
-​SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '"")
-​SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '"")
+SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '"")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '"")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip(" '"")
 ​Optional comma-separated group chat IDs for 30-minute DB range country broadcasts
 ​_groups_raw = os.getenv("BROADCAST_GROUP_IDS", "").strip(" '"")
@@ -146,7 +146,7 @@ DEFAULT_RANGES_SLV = [
 "binance", "bybit", "kucoin", "okx", "coinbase", "kraken", "huobi", "htx",
 "mexc", "gate", "bitget", "crypto", "paypal", "wise", "revolut", "cashapp",
 }
-​SOCIAL_MEDIA_KEYWORDS = (
+SOCIAL_MEDIA_KEYWORDS = (
 "facebook", "fb", "whatsapp", "wa", "instagram", "insta", "ig",
 "telegram", "tg", "tiktok", "snapchat", "snap", "twitter", "x.com",
 "linkedin", "viber", "line", "zalo", "wechat", "kakao", "messenger",
@@ -567,18 +567,18 @@ if provider == "slvirtual":
 if not supabase:
 return list(DEFAULT_RANGES_SLV)
 try:
-response = supabase.table("managed_ranges").select("*").eq("provider", "slvirtual").execute()
+response = supabase.table("managed_ranges").select("").eq("provider", "slvirtual").execute()
 return response.data if response.data else []
 except Exception as e:
 logging.error(f"Error fetching SL Virtual ranges from Supabase: {e}")
 return []
-​if not supabase:
+if not supabase:
 rows = list(DEFAULT_RANGES_ZEBRA) + list(DEFAULT_RANGES_SLV)
 if provider:
 return [r for r in rows if r.get("provider", "zebrasms") == provider]
 return rows
 try:
-query = supabase.table("managed_ranges_zebra").select("*")
+query = supabase.table("managed_ranges_zebra").select("")
 if provider:
 query = query.eq("provider", provider)
 response = query.execute()
@@ -590,15 +590,15 @@ return []
 """Retrieve all managed ranges across providers (managed_ranges_zebra + SL Virtual managed_ranges)."""
 if not supabase:
 return list(DEFAULT_RANGES_ZEBRA) + list(DEFAULT_RANGES_SLV)
-​combined: list[dict] = []
+combined: list[dict] = []
 try:
-response = supabase.table("managed_ranges_zebra").select("*").execute()
+response = supabase.table("managed_ranges_zebra").select("").execute()
 if response.data:
 combined.extend(response.data)
 except Exception as e:
 logging.error(f"Error fetching managed_ranges_zebra from Supabase: {e}")
-​try:
-slv_resp = supabase.table("managed_ranges").select("*").eq("provider", "slvirtual").execute()
+try:
+slv_resp = supabase.table("managed_ranges").select("").eq("provider", "slvirtual").execute()
 if slv_resp.data:
 for r in slv_resp.data:
 row_copy = dict(r)
@@ -606,7 +606,7 @@ row_copy["provider"] = "slvirtual"
 combined.append(row_copy)
 except Exception as e:
 logging.error(f"Error fetching SL Virtual managed_ranges from Supabase: {e}")
-​return combined
+return combined
 ​def db_add_managed_range(
 service: str,
 country: str,
@@ -640,7 +640,7 @@ return True
 except Exception as e:
 logging.error(f"Error inserting SL Virtual range to Supabase: {e}")
 return False
-​if not supabase:
+if not supabase:
 DEFAULT_RANGES_ZEBRA.append({
 "service": service,
 "country": country,
@@ -678,7 +678,7 @@ query.execute()
 except Exception as e:
 logging.error(f"Error deleting SL Virtual range from Supabase: {e}")
 return
-​if not supabase:
+if not supabase:
 DEFAULT_RANGES_ZEBRA[:] = [
 r for r in DEFAULT_RANGES_ZEBRA
 if not (r.get("range") == range_val and (not service or r.get("service") == service))
@@ -701,7 +701,7 @@ supabase.table("managed_ranges").delete().eq("provider", "slvirtual").execute()
 except Exception as e:
 logging.error(f"Error clearing SL Virtual ranges from Supabase: {e}")
 return
-​if not supabase:
+if not supabase:
 DEFAULT_RANGES_ZEBRA[:] = [
 r for r in DEFAULT_RANGES_ZEBRA if r.get("provider", "zebrasms") != provider
 ]
@@ -781,7 +781,7 @@ return None
 "uganda": ("Uganda", "🇺🇬"), "256": ("Uganda", "🇺🇬"),
 "zambia": ("Zambia", "🇿🇲"), "260": ("Zambia", "🇿🇲"),
 "zimbabwe": ("Zimbabwe", "🇿🇼"), "263": ("Zimbabwe", "🇿🇼"),
-​# Asia & Middle East
+# Asia & Middle East
 "afghanistan": ("Afghanistan", "🇦🇫"), "93": ("Afghanistan", "🇦🇫"),
 "armenia": ("Armenia", "🇦🇲"), "374": ("Armenia", "🇦🇲"),
 "azerbaijan": ("Azerbaijan", "🇦🇿"), "994": ("Azerbaijan", "🇦🇿"),
@@ -833,7 +833,7 @@ return None
 "uzbekistan": ("Uzbekistan", "🇺🇿"), "998": ("Uzbekistan", "🇺🇿"),
 "vietnam": ("Vietnam", "🇻🇳"), "84": ("Vietnam", "🇻🇳"),
 "yemen": ("Yemen", "🇾🇪"), "967": ("Yemen", "🇾🇪"),
-​# Europe
+# Europe
 "albania": ("Albania", "🇦🇱"), "355": ("Albania", "🇦🇱"),
 "andorra": ("Andorra", "🇦🇩"), "376": ("Andorra", "🇦🇩"),
 "austria": ("Austria", "🇦🇹"), "43": ("Austria", "🇦🇹"),
@@ -879,7 +879,7 @@ return None
 "ukraine": ("Ukraine", "🇺🇦"), "380": ("Ukraine", "🇺🇦"),
 "uk": ("United Kingdom", "🇬🇧"), "united kingdom": ("United Kingdom", "🇬🇧"), "44": ("United Kingdom", "🇬🇧"),
 "vatican": ("Vatican City", "🇻🇦"), "379": ("Vatican City", "🇻🇦"),
-​# Americas
+# Americas
 "argentina": ("Argentina", "🇦🇷"), "54": ("Argentina", "🇦🇷"),
 "bahamas": ("Bahamas", "🇧🇸"), "1242": ("Bahamas", "🇧🇸"),
 "barbados": ("Barbados", "🇧🇧"), "1246": ("Barbados", "🇧🇧"),
@@ -911,7 +911,7 @@ return None
 "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
 "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
 "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-​# Oceania
+# Oceania
 "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
 "fiji": ("Fiji", "🇫🇯"), "679": ("Fiji", "🇫🇯"),
 "kiribati": ("Kiribati", "🇰🇮"), "686": ("Kiribati", "🇰🇮"),
@@ -930,18 +930,18 @@ return None
 ​def auto_detect_country_and_flag(country_text: str, phone_or_range: str) -> tuple[str, str]:
 text_clean = (country_text or "").strip().lower()
 digits_only = re.sub(r"\D", "", phone_or_range or "")
-​for key, (c_name, flag) in COUNTRY_FLAG_MAP.items():
+for key, (c_name, flag) in COUNTRY_FLAG_MAP.items():
 if not key.isdigit() and key == text_clean:
 return c_name, flag
-​numeric_keys = sorted(
+numeric_keys = sorted(
 [k for k in COUNTRY_FLAG_MAP.keys() if k.isdigit()],
 key=len,
-reverse=True
+reverse=True,
 )
-​for prefix in numeric_keys:
+for prefix in numeric_keys:
 if digits_only.startswith(prefix):
 return COUNTRY_FLAG_MAP[prefix]
-​return country_text if country_text else "Unknown", "🌐"
+return country_text if country_text else "Unknown", "🌐"
 ​def mask_phone_number(phone: str) -> str:
 digits = re.sub(r"\D", "", phone)
 if len(digits) >= 9:
@@ -958,7 +958,7 @@ return f"📱 {flag_prefix}{phone_number}"
 raw = (msg_text or "").strip()
 lower_msg = raw.lower()
 lower_sender = (sender or "").strip().lower()
-​is_facebook = (
+is_facebook = (
 ("facebook" in lower_msg)
 or ("messenger" in lower_msg)
 or ("m.facebook.com" in lower_msg)
@@ -967,7 +967,7 @@ or ("fb" in lower_sender)
 or ("facebook" in lower_sender)
 or ("messenger" in lower_sender)
 )
-​if is_facebook:
+if is_facebook:
 if "laz+nxcarlw" in lower_msg:
 return "📱 Facebook official"
 if "jmnxnpjfprl" in lower_msg:
@@ -985,29 +985,29 @@ or "code" in lower_msg
 or "<#>" in lower_msg
 ):
 return "🌐 Web app"
-​is_instagram = (
+is_instagram = (
 ("instagram" in lower_msg)
 or ("instagram" in lower_sender)
 or (lower_sender in ("ig", "insta"))
 or ("gddgcwrwhvm" in lower_msg)
 or ("siyrxkrru1t" in lower_msg)
 )
-​if is_instagram:
+if is_instagram:
 if "gddgcwrwhvm" in lower_msg:
 return "🔹 IG Lite apk"
 if "siyrxkrru1t" in lower_msg:
 return "📱 IG Oficial apk"
-​cleaned = " ".join(raw.split())
+cleaned = " ".join(raw.split())
 return cleaned if cleaned else "OTP Received"
 ​def detect_message_language(text: str) -> str:
 import unicodedata
 ​s = (text or "").strip()
 if not s:
 return "Unknown"
-​cleaned_for_script = re.sub(r"<#>", " ", s)
+cleaned_for_script = re.sub(r"<#>", " ", s)
 cleaned_for_script = re.sub(r"https?://\S+|www.\S+|\b[a-zA-Z0-9.-]+.[a-zA-Z]{2,}\b", " ", cleaned_for_script)
 cleaned_for_script = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned_for_script)
-​script_counts = {
+script_counts = {
 "Ethiopic": len(re.findall(r"[\u1200-\u137F\u1380-\u139F\u2D80-\u2DDF\uAB00-\uAB2F]", cleaned_for_script)),
 "Arabic": len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", cleaned_for_script)),
 "Cyrillic": len(re.findall(r"[\u0400-\u04FF\u0500-\u052F]", cleaned_for_script)),
@@ -1042,21 +1042,21 @@ cleaned_for_script = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned_for_script)
 "Syriac": len(re.findall(r"[\u0700-\u074F]", cleaned_for_script)),
 "Thaana": len(re.findall(r"[\u0780-\u07BF]", cleaned_for_script)),
 }
-​top_script, top_cnt = max(script_counts.items(), key=lambda kv: kv[1])
+top_script, top_cnt = max(script_counts.items(), key=lambda kv: kv[1])
 if top_cnt >= 1:
 if top_script == "CJK" and script_counts["Hiragana/Katakana"] >= 1:
 return "Japanese"
-​if top_script == "Ethiopic":
+if top_script == "Ethiopic":
 if re.search(r"\b(ትግርኛ|ኮድ|መልእክት|ናይ|እዩ)\b", cleaned_for_script):
 return "Tigrinya"
 return "Amharic"
-​if top_script == "Arabic":
+if top_script == "Arabic":
 arabic_words = re.search(
 r"(رمز|التحقق|تأكيد|خاصتك|الخاص|بك|حسابك|فيسبوك|واتساب|تيليجرام|تسجيل|الدخول|لا تشارك|كود)",
 cleaned_for_script,
 )
 has_arabic_only_letters = bool(re.search(r"[\u0629\u062B\u0630\u0636\u0638]", cleaned_for_script))
-​if re.search(r"[\u067C\u0689\u0693\u0696\u069A\u06AB\u06BC\u06D0\u06CD]", cleaned_for_script):
+if re.search(r"[\u067C\u0689\u0693\u0696\u069A\u06AB\u06BC\u06D0\u06CD]", cleaned_for_script):
 return "Pashto"
 if re.search(r"[\u06B5\u06C6\u06CE\u0695\u06A4]", cleaned_for_script):
 return "Kurdish"
@@ -1072,7 +1072,7 @@ or re.search(r"(کد|تایید|تأیید|شما|حساب|است|ورود)", cl
 ) and not arabic_words and not has_arabic_only_letters:
 return "Persian"
 return "Arabic"
-​if top_script == "Cyrillic":
+if top_script == "Cyrillic":
 if re.search(r"[іїєґІЇЄҐ]", cleaned_for_script):
 return "Ukrainian"
 if re.search(r"[ўЎ]", cleaned_for_script):
@@ -1088,13 +1088,13 @@ r"\b(код|акаунт|потвърждение|вашият|е|за)\b", clea
 ):
 return "Bulgarian"
 return "Russian"
-​if top_script == "Devanagari":
+if top_script == "Devanagari":
 if re.search(r"\b(कोड|सत्यापन|तपाईंको|खाता|हो)\b", cleaned_for_script):
 return "Nepali"
 if re.search(r"\b(तुमचा|पडताळणी|खाते|आहे)\b", cleaned_for_script):
 return "Marathi"
 return "Hindi"
-​script_map = {
+script_map = {
 "Bengali": "Bengali",
 "Tamil": "Tamil",
 "Telugu": "Telugu",
@@ -1134,9 +1134,9 @@ return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 cleaned = re.sub(r"https?://\S+|www.\S+|\b[a-zA-Z0-9.-]+.[a-zA-Z]{2,}\b", " ", cleaned)
 cleaned = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned)
 cleaned = re.sub(r"\b\d{3,8}\b", " ", cleaned)
-​raw_lower = cleaned.lower()
+raw_lower = cleaned.lower()
 ascii_lower = _strip_accents(raw_lower)
-​raw_tokens = set(re.findall(r"[a-zà-öø-ÿā-žḁ-ỹ]+", raw_lower))
+raw_tokens = set(re.findall(r"[a-zà-öø-ÿā-žḁ-ỹ]+", raw_lower))
 ascii_tokens = set(re.findall(r"[a-z]+", ascii_lower))
 all_tokens = raw_tokens | ascii_tokens
 ​if re.search(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", raw_lower):
@@ -1286,7 +1286,7 @@ score = (len(all_tokens & distinct_set) * 3) + len(all_tokens & common_set)
 if score > best_score:
 best_score = score
 best_lang = lang
-​return best_lang
+return best_lang
 ​def extract_code(message_text: str) -> str:
 s = (message_text or "")
 if not s.strip():
@@ -1294,7 +1294,7 @@ return "No code found"
 scrubbed = re.sub(r"<#>", " ", s)
 scrubbed = re.sub(r"https?://\S+|www.\S+|\b[a-zA-Z0-9.-]+.[a-zA-Z]{2,}\b", " ", scrubbed)
 scrubbed = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9_])", " ", scrubbed)
-​for m in re.finditer(r"(?<!\d)(\d{2,4})[\s-–—]+(\d{2,4})(?!\d)", scrubbed):
+for m in re.finditer(r"(?<!\d)(\d{2,4})[\s-–—]+(\d{2,4})(?!\d)", scrubbed):
 part1, part2 = m.group(1), m.group(2)
 joined = f"{part1}{part2}"
 start_idx = m.start()
@@ -1305,10 +1305,10 @@ if end_idx < len(scrubbed) and scrubbed[end_idx] in "-:/":
 continue
 if 4 <= len(joined) <= 8:
 return joined
-​match = re.search(r"(?<!\d)\d{4,8}(?!\d)", scrubbed)
+match = re.search(r"(?<!\d)\d{4,8}(?!\d)", scrubbed)
 if match:
 return match.group(0)
-​return "No code found"
+return "No code found"
 ​--- ZebraSMS API Client ---
 ​class ZebraSMSClient:
 def init(self, api_key: str):
@@ -1322,7 +1322,7 @@ self.headers = {
 self.client = httpx.AsyncClient(
 follow_redirects=True,
 timeout=httpx.Timeout(12.0, connect=8.0),
-limits=httpx.Limits(max_keepalive_connections=50, max_connections=200)
+limits=httpx.Limits(max_keepalive_connections=50, max_connections=200),
 )
 ​async def get_live_access(self, sender: str = None) -> dict:
 params = {"sender": sender} if sender else {}
@@ -1421,7 +1421,7 @@ if q:
 params["q"] = q
 if health:
 params["health"] = health
-​try:
+try:
 response = await self.client.get(
 f"{self.base_url}/access_list",
 headers=self.headers,
@@ -1579,7 +1579,7 @@ if tag:
 payload["tag"] = tag
 if country_code:
 payload["countryCode"] = country_code
-​response = await self.client.post(
+response = await self.client.post(
 f"{self.base_url}/api/v1/developer/rent",
 headers=self.headers,
 json=payload,
@@ -1620,13 +1620,13 @@ slv_client = SLVirtualNumberClient(SLV_API_KEY) if SLV_API_KEY else None
 ​def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
 provider_label_map: dict[tuple[str, str], str] = {}
 base_provider_counts: dict[str, int] = {}
-​out = []
+out = []
 for item in raw_items:
 row = dict(item)
 base_srv = (row.get("service") or "").strip()
 prov = (row.get("provider") or "zebrasms").strip().lower()
 key = (base_srv, prov)
-​if key not in provider_label_map:
+if key not in provider_label_map:
 seen_count = base_provider_counts.get(base_srv, 0)
 if seen_count == 0:
 assigned_label = base_srv
@@ -1634,7 +1634,7 @@ else:
 assigned_label = f"{base_srv} [{seen_count}]"
 provider_label_map[key] = assigned_label
 base_provider_counts[base_srv] = seen_count + 1
-​row["display_service"] = provider_label_map[key]
+row["display_service"] = provider_label_map[key]
 out.append(row)
 return out
 ​async def _build_live_and_managed_ranges() -> list:
@@ -1657,16 +1657,16 @@ if not srv_clean or not rng_clean:
 return False
 if not from_db and not is_allowed_social_sender(srv_clean):
 return False
-​per_sender_ranges.setdefault(srv_clean, [])
+per_sender_ranges.setdefault(srv_clean, [])
 per_sender_seen.setdefault(srv_clean, set())
-​dedupe_tuple = (rng_clean, tag_clean, provider or "zebrasms")
+dedupe_tuple = (rng_clean, tag_clean, provider or "zebrasms")
 if dedupe_tuple in per_sender_seen[srv_clean]:
 return False
-​if enforce_cap:
+if enforce_cap:
 live_count = sum(1 for item in per_sender_ranges[srv_clean] if not item.get("from_db"))
 if live_count >= 10:
 return False
-​c_name, detected_flag = auto_detect_country_and_flag(country, rng_clean)
+c_name, detected_flag = auto_detect_country_and_flag(country, rng_clean)
 per_sender_seen[srv_clean].add(dedupe_tuple)
 per_sender_ranges[srv_clean].append({
 "service": srv_clean,
@@ -2145,7 +2145,9 @@ alert_keyboard = InlineKeyboardMarkup([
 [
 InlineKeyboardButton(
 f"📱 Get Number ({db_range_val})",
-callback_data=cb_data, style=random_btn_style())
+callback_data=cb_data,
+style=random_btn_style(),
+)
 ]
 ])
 ​target_chats: list[int] = []
@@ -2450,7 +2452,7 @@ await dispatch_otp(app, info, target_num, otp_code, sender, msg_text)
 active_allocations.pop(alloc_key, None)
 except Exception as e:
 logging.error(f"Error in ZebraSMS global poller: {e}")
-​await asyncio.sleep(2.0)
+await asyncio.sleep(2.0)
 ​async def global_mknetwork_poller(app):
 """Polls MK Network v3 POST /check/status every 3.5s until expiry to catch single & multiple SMS."""
 while True:
@@ -2506,7 +2508,7 @@ seen_mk_sms_ids.add(dedupe_key)
 await dispatch_otp(app, info, target_num, otp_val, sender_val, full_sms)
 except Exception as e:
 logging.error(f"Error in MKNetwork v3 global poller: {e}")
-​await asyncio.sleep(3.5)
+await asyncio.sleep(3.5)
 ​async def global_zenex_poller(app):
 while True:
 try:
@@ -2549,7 +2551,7 @@ seen_mk_sms_ids.clear()
 seen_mk_sms_ids.add(dedupe_key)
 except Exception as e:
 logging.error(f"Error in Zenex global poller: {e}")
-​await asyncio.sleep(3.5)
+await asyncio.sleep(3.5)
 ​async def global_slv_poller(app):
 """Polls SL Virtual Number /api/v1/developer/check-otp/:rentalId for active slvirtual allocations."""
 while True:
@@ -2582,7 +2584,7 @@ logging.error(f"Error polling SL Virtual rental {rental_id}: {e}")
 await asyncio.sleep(0.4)
 except Exception as e:
 logging.error(f"Error in SL Virtual global poller: {e}")
-​await asyncio.sleep(3.0)
+await asyncio.sleep(3.0)
 ​async def fake_sms_generator_loop(app):
 while True:
 try:
@@ -2707,7 +2709,7 @@ InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual"
 [
 InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
 InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
-]
+],
 ]
 ​fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
 admin_msg = (
@@ -2759,8 +2761,8 @@ InlineKeyboardButton("🗑 Delete Range", callback_data=f"admin_del_select_{prov
 ],
 [
 InlineKeyboardButton("⚠️ Clear All", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
-InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())
-]
+InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style()),
+],
 ]
 await query.edit_message_text(msg, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 return
@@ -2779,7 +2781,7 @@ InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual"
 [
 InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
 InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
-]
+],
 ]
 fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
 admin_msg = (
@@ -2872,7 +2874,7 @@ rental_id = d.get("rentalId")
 country_val = d.get("country")
 if num_val:
 num_str = str(num_val).strip()
-alloc_key = f"slv{rental_id}" if rental_id else f"slv_{re.sub(r'\D', '', num_str)}"
+alloc_key = f"slv_{rental_id}" if rental_id else f"slv_{re.sub(r'\D', '', num_str)}"
 return alloc_key, num_str, country_val, rental_id
 return None
 ​if provider == "mknetwork" and mknetwork_client:
@@ -3026,19 +3028,19 @@ srv_name = matched_item.get("service", "WhatsApp")
 ​loading_msg = await context.bot.send_message(
 chat_id=chat_id,
 text=f"⏳ Requesting fresh number for {flag_icon} range {selected_range}...",
-parse_mode="Markdown"
+parse_mode="Markdown",
 )
 ​allocated_results = []
 await asyncio.sleep(0.2)
 ​raw_allocs = list(await asyncio.gather(
-_allocate_single_provider_number(
+allocate_single_provider_number(
 provider=chosen_provider,
 range_val=selected_range,
 service=srv_name,
 tag=stored_tag,
 country=matched_item.get("country", c_name),
 ),
-_allocate_single_provider_number(
+allocate_single_provider_number(
 provider=chosen_provider,
 range_val=selected_range,
 service=srv_name,
@@ -3048,7 +3050,7 @@ country=matched_item.get("country", c_name),
 ))
 if not any(raw_allocs):
 await asyncio.sleep(0.3)
-raw_allocs.append(await _allocate_single_provider_number(
+raw_allocs.append(await allocate_single_provider_number(
 provider=chosen_provider,
 range_val=selected_range,
 service=srv_name,
@@ -3113,18 +3115,18 @@ auto_delete_allocation_message(
 context=context,
 chat_id=chat_id,
 message_id=allocated_msg.message_id,
-alloc_key=first_entry[0]
+alloc_key=first_entry[0],
 )
 )
 else:
 fallback_keyboard = InlineKeyboardMarkup([
 [InlineKeyboardButton("🔄 Try Again", callback_data=data, style=random_btn_style())],
-[InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())]
+[InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())],
 ])
 await loading_msg.edit_text(
 "❌ Out of stock or API error hit. Tap below to try again or choose another service.",
 parse_mode="Markdown",
-reply_markup=fallback_keyboard
+reply_markup=fallback_keyboard,
 )
 ​elif data.startswith("refresh_2fa_"):
 secret = data.replace("refresh_2fa_", "")
@@ -3458,21 +3460,21 @@ for srv in services
 ]
 keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
 await msg.reply_text("📱 Select a Service:", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
-​elif "Active Engine" in text:
+elif "Active Engine" in text:
 await msg.reply_text("⚡ Active delivery engines are online and ready.", parse_mode="Markdown")
-​elif "Live Feed" in text:
+elif "Live Feed" in text:
 await msg.reply_text("📭 Live feed monitor active.", parse_mode="Markdown")
-​elif "Referrals" in text:
+elif "Referrals" in text:
 bot_username = (await context.bot.get_me()).username
 await msg.reply_text(f"🎁 Referral Link:\n🔗 https://t.me/{bot_username}?start={user_chat_id}", parse_mode="Markdown")
-​elif "My Profile" in text:
+elif "My Profile" in text:
 user_nums = [info.get("number") for n, info in active_allocations.items() if info["chat_id"] == user_chat_id]
 nums_text = "\n".join([f"• {num}" for num in user_nums]) if user_nums else "None"
 await msg.reply_text(f"👤 User Profile\n\n🆔 ID: {user_chat_id}\n📱 Active Numbers:\n{nums_text}", parse_mode="Markdown")
-​elif "2FA Online" in text:
+elif "2FA Online" in text:
 (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
 await msg.reply_text("🔐 Send your 2FA Secret Key below:", parse_mode="Markdown")
-​elif "Support Hub" in text:
+elif "Support Hub" in text:
 await msg.reply_text(f"🎧 Support Hub\n\nContact support agent directly {SUPPORT_USERNAME}", parse_mode="Markdown")
 ​async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 if isinstance(context.error, Exception) and "Conflict" in str(context.error):
