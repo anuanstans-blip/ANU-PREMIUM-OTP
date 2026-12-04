@@ -27,7 +27,7 @@ CallbackQueryHandler,
 ContextTypes,
 filters,
 )
-​--- Configuration via Environment Variables ---
+# --- Configuration via Environment Variables ---
 ​TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(" '"")
 ​Safely parse ADMIN_ID, removing any accidental quotes or spaces
 ​_admin_raw = os.getenv("ADMIN_ID", "0").strip(" '"")
