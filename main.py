@@ -3392,14 +3392,14 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer()
 
         examples = {
-            "service": "<code>whatsapp | </code>[tap custom emoji]  <i>or</i>  <code>whatsapp | 📱 | 5325536405093384220</code>",
-            "flag": "<code>ethiopia | </code>[tap custom emoji]  <i>or</i>  <code>ethiopia | 🇪🇹 | 5325536405093384220</code>",
-            "other": "<code>✅ | </code>[tap custom emoji]  <i>or</i>  <code>✅ | ✅ | 5325536405093384220</code>",
+            "service": "<code>whatsapp | 5325536405093384220</code>  <i>or</i>  <code>whatsapp | 📱 | 5325536405093384220</code>",
+            "flag": "<code>ethiopia | 532553640509338420</code>  <i>or</i>  <code>ethiopia | 🇪🇹 | 5325536405093384220</code>",
+            "other": "<code>✅ | 5325536405093384220</code>  <i>or</i>  <code>✅ | 5325536405093384220</code>",
         }
         mode_note = (
-            "Send <b>multiple lines</b> (one per emoji) in a single message:"
+            "Send <b>multiple lines</b> (<code>name | emoji_id</code> per line, no Telegram Premium required):"
             if is_batch
-            else "Send <b>one entry</b> now (you can insert the Telegram custom emoji directly in your message!):"
+            else "Send <b>name and custom emoji ID</b> (no Telegram Premium required):"
         )
         await query.message.reply_text(
             f"✨ <b>Upload {html.escape(cat.upper())} Custom Emoji ({'Batch' if is_batch else 'One-by-One'})</b>\n\n"
@@ -4061,19 +4061,33 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
                 clean_line = line.strip()
                 if not clean_line:
                     continue
-                parts = [p.strip() for p in re.split(r"\s*\|\s*|\s*=\s*", clean_line)]
-                key_part = parts[0] if parts else ""
-                if not key_part:
-                    continue
+                parts = [p.strip() for p in re.split(r"\s*\|\s*|\s*=\s*", clean_line) if p.strip()]
+                if len(parts) == 1:
+                    space_match = re.match(r"^(.+?)\s+(\d{6,})$", parts[0])
+                    if space_match:
+                        parts = [space_match.group(1).strip(), space_match.group(2).strip()]
+
+                key_part = ""
+                fb_emoji = ""
+                cid = ""
 
                 if idx in line_custom_entities:
+                    key_part = parts[0] if parts else ""
                     fb_emoji, cid = line_custom_entities[idx]
                 elif len(parts) >= 3 and parts[2].isdigit():
-                    fb_emoji, cid = parts[1], parts[2]
-                elif len(parts) == 2 and parts[1].isdigit():
-                    fb_emoji = key_part if cat == "other" else ("🌐" if cat == "flag" else "🔹")
+                    key_part, fb_emoji, cid = parts[0], parts[1], parts[2]
+                elif len(parts) >= 2 and parts[1].isdigit():
+                    key_part = parts[0]
                     cid = parts[1]
+                    fb_emoji = key_part if cat == "other" else ("🌐" if cat == "flag" else "🔹")
+                elif len(parts) >= 2 and parts[0].isdigit() and not parts[1].isdigit():
+                    cid = parts[0]
+                    key_part = parts[1]
+                    fb_emoji = key_part if cat == "other" else ("🌐" if cat == "flag" else "🔹")
                 else:
+                    continue
+
+                if not key_part or not cid.isdigit():
                     continue
 
                 await asyncio.to_thread(db_upsert_custom_emoji, cat, key_part, fb_emoji, cid)
@@ -4081,8 +4095,8 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
             if not saved_items:
                 await msg.reply_text(
-                    "⚠️ Could not detect a custom emoji or numeric ID.\n"
-                    "Format: <code>key | </code>[custom emoji] or <code>key | fallback | 1234567890</code>",
+                    "⚠️ Could not detect a valid name and numeric custom emoji ID.\n"
+                    "Use: <code>name | 5325536405093384220</code> or <code>name | fallback | 5325536405093384220</code>",
                     parse_mode="HTML",
                 )
                 return
