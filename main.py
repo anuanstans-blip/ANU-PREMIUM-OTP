@@ -1163,6 +1163,9 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
+        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
+    "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "st pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "st. pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "508": ("Saint Pierre and Miquelon", "🇵🇲"),
+
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
