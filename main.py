@@ -1163,9 +1163,8 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-        "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
+    "aruba": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
     "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "st pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "st. pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "508": ("Saint Pierre and Miquelon", "🇵🇲"),
-
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
@@ -2998,39 +2997,47 @@ async def global_zenex_poller(app):
 
 
 async def global_slv_poller(app):
-    """Polls SL Virtual Number /api/v1/developer/check-otp/:rentalId for active slvirtual allocations."""
+    """Polls SL Virtual Number /api/v1/developer/check-otp/:rentalId concurrently for active slvirtual allocations."""
+    semaphore = asyncio.Semaphore(10)
+
+    async def _check_one(alloc_key: str, info: dict):
+        rental_id = str(info["rental_id"])
+        async with semaphore:
+            try:
+                res = await slv_client.check_status(rental_id)
+                if isinstance(res, dict) and res.get("status") == "success":
+                    data_row = res.get("data") or {}
+                    st = str(data_row.get("status") or "").upper()
+                    if st in ("CANCELLED", "EXPIRED"):
+                        active_allocations.pop(alloc_key, None)
+                        return
+                    if st == "RECEIVED":
+                        target_num = data_row.get("phoneNumber") or info.get("number") or ""
+                        msg_text = data_row.get("fullSms") or ""
+                        otp_val = str(data_row.get("otpCode") or extract_code(msg_text))
+                        sender_val = str(data_row.get("service") or info.get("service") or "SLVIRTUAL")
+                        await dispatch_otp(app, info, target_num, otp_val, sender_val, msg_text)
+                        active_allocations.pop(alloc_key, None)
+            except Exception as e:
+                logging.error(f"Error polling SL Virtual rental {rental_id}: {e}")
+
     while True:
         try:
             if slv_client and active_allocations:
                 slv_entries = [
                     (alloc_key, info)
-                    for alloc_key, info in list(active_allocations.items())
+                    for alloc_key, info in reversed(list(active_allocations.items()))
                     if info.get("provider") == "slvirtual" and info.get("rental_id")
                 ]
-                for alloc_key, info in slv_entries:
-                    rental_id = str(info["rental_id"])
-                    try:
-                        res = await slv_client.check_status(rental_id)
-                        if isinstance(res, dict) and res.get("status") == "success":
-                            data_row = res.get("data") or {}
-                            st = str(data_row.get("status") or "").upper()
-                            if st in ("CANCELLED", "EXPIRED"):
-                                active_allocations.pop(alloc_key, None)
-                                continue
-                            if st == "RECEIVED":
-                                target_num = data_row.get("phoneNumber") or info.get("number") or ""
-                                msg_text = data_row.get("fullSms") or ""
-                                otp_val = str(data_row.get("otpCode") or extract_code(msg_text))
-                                sender_val = str(data_row.get("service") or info.get("service") or "SLVIRTUAL")
-                                await dispatch_otp(app, info, target_num, otp_val, sender_val, msg_text)
-                                active_allocations.pop(alloc_key, None)
-                    except Exception as e:
-                        logging.error(f"Error polling SL Virtual rental {rental_id}: {e}")
-                    await asyncio.sleep(0.4)
+                if slv_entries:
+                    await asyncio.gather(
+                        *(_check_one(k, v) for k, v in slv_entries),
+                        return_exceptions=True,
+                    )
         except Exception as e:
             logging.error(f"Error in SL Virtual global poller: {e}")
 
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(2.5)
 
 
 async def fake_sms_generator_loop(app):
