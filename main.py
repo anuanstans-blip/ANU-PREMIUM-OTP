@@ -3716,7 +3716,6 @@ parse_mode="Markdown"
 ​allocated_results = []
 last_error_reason: str | None = None
 ​if chosen_provider == "slvirtual":
-# Check live country stock & tags before renting if needed
 c_iso = resolve_country_iso(matched_item.get("country", c_name))
 if slv_client and c_iso and not stored_tag:
 live_snap = await slv_client.get_country_stock_snapshot(country_code=c_iso)
@@ -4097,272 +4096,226 @@ logging.error(f"Broadcast failed for {uid}: {e}")
 failed += 1
 await asyncio.sleep(0.05)
 ​await status_msg.edit_text(
-f"✅ <b>Broadcast Finished!</b>\n"
-f"📤 Delivered: <b>{success}</b>\n"
-f"❌ Failed: <b>{failed}</b>",
-parse_mode="HTML",
+f"📢 Broadcast Complete!\n\n✅ Delivered: {success}\n❌ Failed: {failed}",
+parse_mode="Markdown"
 )
 return
-​em_state = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_emoji")
-if isinstance(em_state, dict) and (ADMIN_ID == 0 or user_chat_id == ADMIN_ID):
-cat = em_state.get("category", "other")
-mode = em_state.get("mode", "single")
-raw_text = (msg.text or msg.caption or "").strip()
-​if raw_text.lower().startswith("del "):
-del_key = raw_text[4:].strip().lower()
+​emoji_wait = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_emoji")
+if emoji_wait:
+cat = emoji_wait.get("category", "other")
+mode = emoji_wait.get("mode", "single")
+if mode == "single":
+(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_emoji"] = None
+​raw_txt = (msg.text or msg.caption or "").strip()
+ents = list(msg.entities or ()) + list(msg.caption_entities or ())
+custom_ents = [e for e in ents if getattr(e, "type", None) == "custom_emoji" and getattr(e, "custom_emoji_id", None)]
+​if raw_txt.lower().startswith("del "):
+del_key = raw_txt[4:].strip().lower()
 await asyncio.to_thread(db_delete_custom_emoji, cat, del_key)
-(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_emoji"] = None
-await msg.reply_text(
-f"🗑 Deleted custom emoji key <code>{html.escape(del_key)}</code> from <b>{html.escape(cat)}</b>.",
-parse_mode="HTML",
-)
+await msg.reply_text(f"🗑 Deleted custom emoji for <code>{html.escape(del_key)}</code> in <b>{html.escape(cat)}</b>.", parse_mode="HTML")
 return
-​utf16_text = raw_text.encode("utf-16-le")
-all_entities = list(msg.entities or ()) + list(msg.caption_entities or ())
-custom_ents = [e for e in all_entities if getattr(e, "type", None) == "custom_emoji" and getattr(e, "custom_emoji_id", None)]
-​def _extract_entity_substr(ent) -> str:
-start_b = int(ent.offset) * 2
-end_b = (int(ent.offset) + int(ent.length)) * 2
-return utf16_text[start_b:end_b].decode("utf-16-le", errors="ignore").strip()
-​saved_count = 0
-lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
-​for ln in lines:
-parts = [p.strip() for p in ln.split("|")]
-if len(parts) >= 3 and parts[2]:
-k_val, fb_val, cid_val = parts[0], parts[1] or parts[0], parts[2]
-if await asyncio.to_thread(db_upsert_custom_emoji, cat, k_val, fb_val, cid_val):
+​lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
+saved_count = 0
+​for line in lines:
+parts = [p.strip() for p in line.split("|")]
+if len(parts) >= 3 and parts[2].isdigit():
+key_name, fb_emo, cid_str = parts[0].lower(), parts[1] or "✨", parts[2]
+await asyncio.to_thread(db_upsert_custom_emoji, cat, key_name, fb_emo, cid_str)
 saved_count += 1
-elif len(parts) == 2 and parts[0]:
-k_val, tail = parts[0], parts[1]
+elif len(parts) >= 2:
+key_name = parts[0].lower()
+rest_part = "|".join(parts[1:]).strip()
 matched_cid = None
-matched_fb = tail
+matched_fb = rest_part or "✨"
 for ce in custom_ents:
-sub = _extract_entity_substr(ce)
-if sub and sub in ln:
+try:
+utf16_bytes = raw_txt.encode("utf-16-le")
+ent_str = utf16_bytes[ce.offset * 2:(ce.offset + ce.length) * 2].decode("utf-16-le", errors="ignore")
+except Exception:
+ent_str = ""
+if ent_str and (ent_str in rest_part or len(lines) == 1):
 matched_cid = str(ce.custom_emoji_id)
-matched_fb = sub
+if ent_str:
+matched_fb = ent_str
 break
-if not matched_cid and custom_ents:
+if not matched_cid and len(lines) == 1 and custom_ents:
 matched_cid = str(custom_ents[0].custom_emoji_id)
-matched_fb = _extract_entity_substr(custom_ents[0]) or tail or k_val
-if matched_cid:
-if await asyncio.to_thread(db_upsert_custom_emoji, cat, k_val, matched_fb, matched_cid):
+try:
+utf16_bytes = raw_txt.encode("utf-16-le")
+ce0 = custom_ents[0]
+matched_fb = utf16_bytes[ce0.offset * 2:(ce0.offset + ce0.length) * 2].decode("utf-16-le", errors="ignore") or matched_fb
+except Exception:
+pass
+if key_name and matched_cid:
+await asyncio.to_thread(db_upsert_custom_emoji, cat, key_name, matched_fb, matched_cid)
 saved_count += 1
-​if saved_count == 0 and custom_ents:
-for idx, ce in enumerate(custom_ents, start=1):
-sub = extract_entity_substr(ce) or "✨"
-before_txt = raw_text[: int(ce.offset) if len(raw_text) >= int(ce.offset) else 0].strip()
-k_val = before_txt.splitlines()[-1].strip().rstrip("|").strip() if before_txt else f"item{idx}"
-if k_val:
-if await asyncio.to_thread(db_upsert_custom_emoji, cat, k_val, sub, str(ce.custom_emoji_id)):
-saved_count += 1
-​if mode == "single" or saved_count > 0:
-(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_emoji"] = None
 ​if saved_count > 0:
 await msg.reply_text(
-f"✅ Saved <b>{saved_count}</b> custom emoji(s) to <b>{html.escape(cat.upper())}</b>!",
+f"✅ Saved <b>{saved_count}</b> custom emoji(s) under <b>{html.escape(cat.upper())}</b>!",
 parse_mode="HTML",
 )
 else:
 await msg.reply_text(
-"❌ Could not detect a custom emoji entry. Use:\n"
-"<code>key | [custom emoji]</code> or <code>key | fallback | custom_emoji_id</code>",
+"⚠️ Could not detect a valid custom emoji ID.\n"
+"Send either:\n"
+"• <code>key | </code>[tap custom emoji]\n"
+"• <code>key | fallback | custom_emoji_id</code>",
 parse_mode="HTML",
 )
+return
+​waiting_prov = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range")
+if waiting_prov:
+parts = [p.strip() for p in (msg.text or "").split("|")]
+if waiting_prov == "slvirtual" and len(parts) >= 3:
+if len(parts) >= 5:
+disp_srv, srv_code, c_text, rng_val, tag_val = parts[0], parts[1], parts[2], parts[3], parts[4]
+c_name, flag_icon = auto_detect_country_and_flag(c_text, rng_val)
+ok = await asyncio.to_thread(db_add_managed_range, srv_code, c_name, flag_icon, rng_val, "slvirtual", tag_val)
+(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+if ok:
+invalidate_liveaccess_cache()
+await msg.reply_text(
+f"✅ SL Virtual Range Saved!\n\n"
+f"🔹 Display: {disp_srv}\n"
+f"🔹 Service Code: {srv_code}\n"
+f"{flag_icon} Country: {c_name}\n"
+f"🔢 Range: {rng_val}\n"
+f"🏷 Tag: {tag_val}",
+parse_mode="Markdown",
+)
+else:
+await msg.reply_text("❌ Database Error: Could not save SL Virtual range.")
+return
+​srv_val, c_text, rng_val = parts[0], parts[1], parts[2]
+tag_val = parts[3] if len(parts) >= 4 else ""
+c_name, flag_icon = auto_detect_country_and_flag(c_text, rng_val)
+ok = await asyncio.to_thread(db_add_managed_range, srv_val, c_name, flag_icon, rng_val, "slvirtual", tag_val)
+(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+if ok:
+invalidate_liveaccess_cache()
+await msg.reply_text(
+f"✅ SL Virtual Range Saved!\n\n"
+f"🔹 Service: {srv_val}\n"
+f"{flag_icon} Country: {c_name}\n"
+f"🔢 Range: {rng_val}\n"
+f"🏷 Tag: {tag_val or 'Default'}",
+parse_mode="Markdown",
+)
+else:
+await msg.reply_text("❌ Database Error: Could not save SL Virtual range.")
+return
+​if len(parts) == 3:
+srv_val, c_text, rng_val = parts
+c_name, flag_icon = auto_detect_country_and_flag(c_text, rng_val)
+ok = await asyncio.to_thread(db_add_managed_range, srv_val, c_name, flag_icon, rng_val, waiting_prov, "")
+(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+if ok:
+invalidate_liveaccess_cache()
+await msg.reply_text(
+f"✅ Range Added!\n\n"
+f"🔹 Service: {srv_val}\n"
+f"{flag_icon} Country: {c_name}\n"
+f"🔢 Range: {rng_val}\n"
+f"🔌 Provider: {_format_provider_label(waiting_prov)}",
+parse_mode="Markdown"
+)
+else:
+await msg.reply_text("❌ Database Error: Could not save range. Check Supabase table configuration.")
+return
+else:
+if waiting_prov == "slvirtual":
+await msg.reply_text("⚠️ Invalid format. Use: Service | Country | Range | Tag (e.g., any | Ethiopia | 251 | SLVN-ETH-3)")
+else:
+await msg.reply_text("⚠️ Invalid format. Use: Service | Country | Range (e.g., WhatsApp | Ivory Coast | 22501XXX)")
+return
+​if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_2fa"):
+(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
+secret = (msg.text or "").strip().replace(" ", "").upper()
+try:
+totp = pyotp.TOTP(secret)
+code = totp.now()
+remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
+refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
+await msg.reply_text(f"🔐 Generated 2FA Code\n\n🔑 Code: {code}\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
+except Exception:
+await msg.reply_text("❌ Invalid 2FA secret key! Please enter a valid Base32 key.", parse_mode="Markdown")
 return
 ​text = (msg.text or "").strip()
-​if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range"):
-prov = (context.user_data if isinstance(context.user_data, dict) else {}).pop("waiting_for_range")
-parts = [p.strip() for p in text.split("|")]
-if len(parts) >= 3:
-if prov == "slvirtual":
-if len(parts) >= 5:
-disp_srv, srv_val, country_raw, range_val, tag_val = parts[0], parts[1], parts[2], parts[3], parts[4]
-elif len(parts) == 4:
-disp_srv = ""
-srv_val, country_raw, range_val, tag_val = parts[0], parts[1], parts[2], parts[3]
-else:
-disp_srv = ""
-srv_val, country_raw, range_val, tag_val = parts[0], parts[1], parts[2], ""
-​c_name, flag_icon = auto_detect_country_and_flag(country_raw, range_val)
-success = await asyncio.to_thread(
-db_add_managed_range,
-srv_val,
-c_name,
-flag_icon,
-range_val,
-prov,
-tag_val,
-)
-if success:
-invalidate_liveaccess_cache()
-await msg.reply_text(
-f"✅ Range Added to {_format_provider_label(prov)}!\n\n"
-f"🔹 Service Code: {srv_val}\n"
-f"🌍 Country: {flag_icon} {c_name}\n"
-f"🔢 Range: {range_val}\n"
-f"🏷 Tag: {tag_val or 'N/A'}",
-parse_mode="Markdown",
-)
-else:
-await msg.reply_text("❌ Failed to save SL Virtual range to database.")
-else:
-srv_val, country_raw, range_val = parts[0], parts[1], parts[2]
-c_name, flag_icon = auto_detect_country_and_flag(country_raw, range_val)
-success = await asyncio.to_thread(db_add_managed_range, srv_val, c_name, flag_icon, range_val, prov)
-if success:
-invalidate_liveaccess_cache()
-await msg.reply_text(
-f"✅ Range Added to {_format_provider_label(prov)}!\n\n"
-f"🔹 Service: {srv_val}\n"
-f"🌍 Country: {flag_icon} {c_name}\n"
-f"🔢 Range: {range_val}",
-parse_mode="Markdown",
-)
-else:
-await msg.reply_text("❌ Failed to save range to database.")
-else:
-if prov == "slvirtual":
-await msg.reply_text(
-"❌ Invalid format. Use: SL_Code | Country | Range | Tag (e.g. any | Ethiopia | 251 | SLVN-ETH-3)",
-parse_mode="Markdown",
-)
-else:
-await msg.reply_text("❌ Invalid format. Use: Service | Country | Range", parse_mode="Markdown")
-return
 ​if text == "📱 Get Number":
+loading_srv = await msg.reply_text(f"{em('⏳', '⏳')} <i>Fetching live active services & ranges...</i>", parse_mode="HTML")
 all_ranges = await get_live_and_managed_ranges()
 services = sorted(list(set(
 r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
 )))
 if not services:
-await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
+await loading_srv.edit_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
 return
 ​service_buttons = [
 InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
 for srv in services
 ]
 keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
-await msg.reply_text(f"{em('📱', '📱')} <b>Select a Service:</b>", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+await loading_srv.edit_text(f"{em('📱', '📱')} <b>Select a Service:</b>", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
 ​elif text == "⚡ Active Engine ⚡":
 all_ranges = await get_live_and_managed_ranges()
-if not all_ranges:
-await msg.reply_text("📡 No active ranges currently configured.", parse_mode="Markdown")
-return
-​grouped = {}
-for r in all_ranges:
-disp_srv = r.get("display_service") or r["service"]
-grouped.setdefault(disp_srv, []).append(r)
-​lines = [f"{em('⚡', '⚡')} <b>Active Engine Ranges:</b>\n"]
-for srv_name, r_list in grouped.items():
-srv_icon = em_service(srv_name, "🔹")
-lines.append(f"{srv_icon} <b>{html.escape(srv_name)}</b>")
-for r in r_list:
-f_icon = em_flag(r.get("country", ""), r.get("flag", "🌐"))
-tag_str = f" [<code>{html.escape(r['tag'])}</code>]" if r.get("tag") else ""
-lines.append(f"   {f_icon} {html.escape(r['country'])} → <code>{html.escape(r['range'])}</code>{tag_str}")
-lines.append("")
-​await msg.reply_text("\n".join(lines).strip(), parse_mode="HTML")
-​elif text == "🌐 Live Feed":
-safe_ch_url = _sanitize_button_url(CHANNEL_URL)
-if safe_ch_url and safe_ch_url != "https://t.me/":
-kb = InlineKeyboardMarkup([[InlineKeyboardButton("📢 Open OTP Channel", url=safe_ch_url, style=random_btn_style())]])
-await msg.reply_text(
-f"{em('🌐', '🌐')} <b>Live OTP Feed</b>\n\n"
-f"View real-time incoming OTPs in our live feed channel below:",
-parse_mode="HTML",
-reply_markup=kb,
+total_ranges = len(all_ranges)
+active_users_count = len(await asyncio.to_thread(db_get_all_users))
+active_sessions = len(active_allocations)
+status_msg = (
+f"⚡ System Performance & Active Engine ⚡\n\n"
+f"🟢 Status: Online & Operational\n"
+f"📊 Active Services/Ranges: {total_ranges}\n"
+f"👥 Registered Users: {active_users_count}\n"
+f"📱 Live Number Allocations: {active_sessions}\n"
+f"⚙️ Queue Mode: High-Speed Async Worker"
 )
+await msg.reply_text(status_msg, parse_mode="Markdown")
+​elif text == "🌐 Live Feed":
+safe_ch = _sanitize_button_url(CHANNEL_URL)
+if safe_ch and safe_ch != "https://t.me/":
+kb = InlineKeyboardMarkup([[InlineKeyboardButton("📢 Join Live OTP Channel", url=safe_ch, style=random_btn_style())]])
+await msg.reply_text("🌐 Live OTP Feed Channel:\n\nTap below to view live incoming OTPs:", parse_mode="Markdown", reply_markup=kb)
 else:
-await msg.reply_text(f"{em('🌐', '🌐')} <b>Live OTP Feed</b> is active in the channel.", parse_mode="HTML")
+await msg.reply_text("🌐 Live OTP Feed:\n\nLive OTPs are automatically streamed to the configured broadcast channel.", parse_mode="Markdown")
 ​elif text == "🎁 Referrals":
 bot_info = await context.bot.get_me()
-bot_user = bot_info.username or "Bot"
-ref_link = f"https://t.me/{bot_user}?start=ref_{user_chat_id}"
-await msg.reply_text(
-f"{em('🎁', '🎁')} <b>Referral Program</b>\n\n"
-f"Share your personal invite link with friends:\n<code>{html.escape(ref_link)}</code>",
-parse_mode="HTML",
-)
+ref_link = f"https://t.me/{bot_info.username}?start=ref_{user_chat_id}"
+await msg.reply_text(f"🎁 Referral Program\n\nInvite friends using your personal link:\n{ref_link}", parse_mode="Markdown")
 ​elif text == "🔐 2FA Online":
 (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
-await msg.reply_text(
-"🔐 <b>2FA Authenticator</b>\n\n"
-"Send your Base32 2FA secret key to generate a live 6-digit TOTP code:",
-parse_mode="HTML",
-)
+await msg.reply_text("🔐 2FA Online Generator\n\nPlease send your 2FA Secret Key (Base32) to generate a live 6-digit code:", parse_mode="Markdown")
 ​elif text == "🎧 Support Hub":
-await msg.reply_text(
-f"{em('🎧', '🎧')} <b>Support Hub</b>\n\n"
-f"Need assistance or want to report a range? Contact: {html.escape(SUPPORT_USERNAME)}",
-parse_mode="HTML",
-)
-​elif (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_2fa"):
-(context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
-secret = re.sub(r"\s+", "", text).upper()
-try:
-totp = pyotp.TOTP(secret)
-code = totp.now()
-remaining = 30 - (int(time.time()) % 30)
-kb = InlineKeyboardMarkup([
-[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]
-])
-await msg.reply_text(
-f"🔐 Generated 2FA Code\n\n🔑 Code: {code}\n⏳ Valid for ~{remaining}s",
-parse_mode="Markdown",
-reply_markup=kb,
-)
-except Exception:
-await msg.reply_text("❌ Invalid 2FA secret key! Please send a valid Base32 key.")
-​async def post_init(application):
-asyncio.create_task(asyncio.to_thread(db_load_custom_emojis))
-asyncio.create_task(dispatch_consumer_loop(application))
-asyncio.create_task(global_zebrasms_poller(application))
-asyncio.create_task(global_mknetwork_poller(application))
-asyncio.create_task(global_zenex_poller(application))
-asyncio.create_task(global_slv_poller(application))
-asyncio.create_task(fake_sms_generator_loop(application))
+await msg.reply_text(f"🎧 Support Hub\n\nNeed assistance or want to report a range? Contact:\n👉 {SUPPORT_USERNAME}", parse_mode="Markdown")
+​async def post_init(app):
+await asyncio.to_thread(db_load_custom_emojis)
+asyncio.create_task(dispatch_consumer_loop(app))
+asyncio.create_task(global_zebrasms_poller(app))
+asyncio.create_task(global_mknetwork_poller(app))
+asyncio.create_task(global_zenex_poller(app))
+asyncio.create_task(global_slv_poller(app))
+asyncio.create_task(fake_sms_generator_loop(app))
 asyncio.create_task(liveaccess_auto_refresh_loop())
-logging.info("All background workers (Dispatch Queue, ZebraSMS, MKNetwork v3, Zenex, SLVirtual, LiveStock Sync, Fake SMS) started.")
-​async def _error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-err = context.error
-if isinstance(err, BadRequest) and "query is too old" in str(err).lower():
-return
-logging.error(f"Unhandled update error: {err}", exc_info=err)
+logging.info("Background workers started: consumer, ZebraSMS poller, MKNetwork v3 poller, Zenex poller, SL Virtual poller, fake SMS loop, liveaccess auto-refresh.")
 ​def main():
 if not TELEGRAM_BOT_TOKEN:
-logging.error("TELEGRAM_BOT_TOKEN is missing! Bot cannot start.")
+logging.error("CRITICAL: TELEGRAM_BOT_TOKEN is missing! Set it in environment variables.")
 return
 ​keep_alive()
 ​application = (
 ApplicationBuilder()
 .token(TELEGRAM_BOT_TOKEN)
-.concurrent_updates(True)
 .post_init(post_init)
 .build()
 )
-​application.add_error_handler(_error_handler)
 ​application.add_handler(CommandHandler("start", start_command))
 application.add_handler(CommandHandler("admin", cmd_admin))
 application.add_handler(CommandHandler("testsms", cmd_test_sms))
-​application.add_handler(
-MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking)
-)
-​application.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^admin_"))
-application.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
-application.add_handler(
-CallbackQueryHandler(
-user_provision_callback_handler,
-pattern="^(get_srv_|back_to_services|prov_|change_|refresh_2fa_|copy_otp_)"
-)
-)
-​application.add_handler(
-MessageHandler(
-(filters.TEXT | filters.CAPTION | filters.COMMAND) & ~filters.UpdateType.EDITED,
-handle_text_messages,
-)
-)
-​logging.info("Bot starting...")
+​application.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
+application.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^admin_"))
+application.add_handler(CallbackQueryHandler(user_provision_callback_handler))
+​application.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking))
+application.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
+​logging.info("Starting ANU PREMIUM OTP BOT...")
 application.run_polling(drop_pending_updates=True)
 ​if name == "main":
 main()
