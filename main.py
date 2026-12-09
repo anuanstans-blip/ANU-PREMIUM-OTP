@@ -609,47 +609,6 @@ def db_get_all_groups() -> list[int]:
     return list(groups)
 
 
-def _split_range_prefixes(range_val: str) -> list[str]:
-    """Splits a single or comma-separated range string into clean non-empty prefixes without dropping any."""
-    if not range_val:
-        return []
-    parts = [re.sub(r"\s+", "", p) for p in re.split(r"[,;]+", str(range_val))]
-    seen = set()
-    ordered = []
-    for p in parts:
-        if p and p not in seen:
-            seen.add(p)
-            ordered.append(p)
-    return ordered
-
-
-def _normalize_multi_prefixes(range_val: str) -> str:
-    """Preserves all comma-separated prefixes under one entry (e.g. '251917,251913,251719')."""
-    return ",".join(_split_range_prefixes(range_val))
-
-
-def _encode_slv_tag_and_display(tag: str, display_name: str, api_service: str) -> str:
-    """Encodes optional custom display_name inside tag if distinct from api_service so no DB schema change is needed."""
-    clean_tag = (tag or "").strip()
-    clean_disp = (display_name or "").strip()
-    clean_srv = (api_service or "").strip()
-    if clean_disp and clean_disp.lower() != clean_srv.lower():
-        return f"disp={clean_disp}::{clean_tag}" if clean_tag else f"disp={clean_disp}"
-    return clean_tag
-
-
-def _decode_slv_tag_and_display(raw_tag: str, api_service: str) -> tuple[str, str]:
-    """Extracts (clean_tag, display_service) from an SL Virtual row."""
-    t = (raw_tag or "").strip()
-    if t.startswith("disp="):
-        rest = t[5:]
-        if "::" in rest:
-            disp_part, real_tag = rest.split("::", 1)
-            return real_tag.strip(), (disp_part.strip() or api_service)
-        return "", (rest.strip() or api_service)
-    return t, api_service
-
-
 def db_get_managed_ranges(provider: str = None) -> list:
     if provider == "slvirtual":
         if not supabase:
@@ -710,35 +669,25 @@ def db_add_managed_range(
     range_val: str,
     provider: str,
     tag: str = "",
-    display_service: str = "",
 ) -> bool:
-    normalized_range = _normalize_multi_prefixes(range_val)
-    if not normalized_range:
-        return False
-
-    clean_service = (service or "").strip()
-    clean_display = (display_service or clean_service).strip()
-
     if provider == "slvirtual":
-        encoded_tag = _encode_slv_tag_and_display(tag, clean_display, clean_service)
         if not supabase:
             DEFAULT_RANGES_SLV.append({
-                "service": clean_service,
-                "display_service": clean_display,
+                "service": service,
                 "country": country,
                 "flag": flag,
-                "range": normalized_range,
-                "tag": encoded_tag,
+                "range": range_val,
+                "tag": tag,
                 "provider": "slvirtual",
             })
             return True
         try:
             data = {
-                "service": clean_service,
+                "service": service,
                 "country": country,
                 "flag": flag,
-                "range": normalized_range,
-                "tag": encoded_tag,
+                "range": range_val,
+                "tag": tag,
                 "provider": "slvirtual",
             }
             supabase.table("managed_ranges").upsert(data, on_conflict="service, range, tag").execute()
@@ -747,23 +696,21 @@ def db_add_managed_range(
             logging.error(f"Error inserting SL Virtual range to Supabase: {e}")
             return False
 
-    stored_srv = clean_display if clean_display else clean_service
     if not supabase:
         DEFAULT_RANGES_ZEBRA.append({
-            "service": stored_srv,
-            "display_service": clean_display,
+            "service": service,
             "country": country,
             "flag": flag,
-            "range": normalized_range,
+            "range": range_val,
             "provider": provider,
         })
         return True
     try:
         data = {
-            "service": stored_srv,
+            "service": service,
             "country": country,
             "flag": flag,
-            "range": normalized_range,
+            "range": range_val,
             "provider": provider,
         }
         supabase.table("managed_ranges_zebra").upsert(data, on_conflict="service, range").execute()
@@ -1014,15 +961,15 @@ def invalidate_liveaccess_cache():
 
 
 def find_matching_db_range(phone_number: str, db_ranges: list[dict]) -> dict | None:
-    """Checks whether an incoming phone number matches any prefix in a single- or multi-prefix DB range."""
+    """Checks whether an incoming phone number matches a range saved in the database."""
     target_digits = re.sub(r"\D", "", phone_number or "")
     if not target_digits:
         return None
     for row in db_ranges:
-        for single_rng in _split_range_prefixes(row.get("range") or ""):
-            prefix_digits = re.sub(r"\D", "", single_rng)
-            if prefix_digits and target_digits.startswith(prefix_digits):
-                return row
+        rng_raw = (row.get("range") or "").strip()
+        prefix_digits = re.sub(r"\D", "", rng_raw)
+        if prefix_digits and target_digits.startswith(prefix_digits):
+            return row
     return None
 
 
@@ -2007,18 +1954,18 @@ def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
     out = []
     for item in raw_items:
         row = dict(item)
-        base_disp = (row.get("display_service") or row.get("service") or "").strip()
+        base_srv = (row.get("service") or "").strip()
         prov = (row.get("provider") or "zebrasms").strip().lower()
-        key = (base_disp, prov)
+        key = (base_srv, prov)
 
         if key not in provider_label_map:
-            seen_count = base_provider_counts.get(base_disp, 0)
+            seen_count = base_provider_counts.get(base_srv, 0)
             if seen_count == 0:
-                assigned_label = base_disp
+                assigned_label = base_srv
             else:
-                assigned_label = f"{base_disp} [{seen_count}]"
+                assigned_label = f"{base_srv} [{seen_count}]"
             provider_label_map[key] = assigned_label
-            base_provider_counts[base_disp] = seen_count + 1
+            base_provider_counts[base_srv] = seen_count + 1
 
         row["display_service"] = provider_label_map[key]
         out.append(row)
@@ -2038,43 +1985,31 @@ async def _build_live_and_managed_ranges() -> list:
         from_db: bool,
         enforce_cap: bool = True,
         tag: str = "",
-        display_srv: str = "",
     ) -> bool:
         srv_clean = (srv or "").strip()
-        rng_clean = _normalize_multi_prefixes(rng) if from_db else (rng or "").strip()
-        raw_tag = (tag or "").strip()
-        if (provider or "") == "slvirtual":
-            tag_clean, decoded_disp = _decode_slv_tag_and_display(raw_tag, srv_clean)
-            disp_clean = (display_srv or decoded_disp or srv_clean).strip()
-        else:
-            tag_clean = raw_tag
-            disp_clean = (display_srv or srv_clean).strip()
-
+        rng_clean = (rng or "").strip()
+        tag_clean = (tag or "").strip()
         if not srv_clean or not rng_clean:
             return False
         if not from_db and not is_allowed_social_sender(srv_clean):
             return False
 
-        group_key = disp_clean
-        per_sender_ranges.setdefault(group_key, [])
-        per_sender_seen.setdefault(group_key, set())
+        per_sender_ranges.setdefault(srv_clean, [])
+        per_sender_seen.setdefault(srv_clean, set())
 
-        dedupe_tuple = (srv_clean, rng_clean, tag_clean, provider or "zebrasms")
-        if dedupe_tuple in per_sender_seen[group_key]:
+        dedupe_tuple = (rng_clean, tag_clean, provider or "zebrasms")
+        if dedupe_tuple in per_sender_seen[srv_clean]:
             return False
 
         if enforce_cap:
-            live_count = sum(1 for item in per_sender_ranges[group_key] if not item.get("from_db"))
+            live_count = sum(1 for item in per_sender_ranges[srv_clean] if not item.get("from_db"))
             if live_count >= 10:
                 return False
 
-        prefixes_list = _split_range_prefixes(rng_clean)
-        first_prefix = prefixes_list[0] if prefixes_list else rng_clean
-        c_name, detected_flag = auto_detect_country_and_flag(country, first_prefix)
-        per_sender_seen[group_key].add(dedupe_tuple)
-        per_sender_ranges[group_key].append({
+        c_name, detected_flag = auto_detect_country_and_flag(country, rng_clean)
+        per_sender_seen[srv_clean].add(dedupe_tuple)
+        per_sender_ranges[srv_clean].append({
             "service": srv_clean,
-            "display_service": disp_clean,
             "country": c_name,
             "flag": flag if flag and flag != "🌐" else detected_flag,
             "range": rng_clean,
@@ -2096,7 +2031,6 @@ async def _build_live_and_managed_ranges() -> list:
             from_db=True,
             enforce_cap=False,
             tag=r.get("tag", ""),
-            display_srv=r.get("display_service", ""),
         )
 
     # 2. Fetch live ranges from ZebraSMS
@@ -3284,14 +3218,12 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         managed_ranges = await asyncio.to_thread(db_get_managed_ranges, prov)
 
         if prov == "slvirtual":
-            formatted_rows = []
-            for r in managed_ranges:
-                clean_t, disp_lbl = _decode_slv_tag_and_display(r.get("tag", ""), r["service"])
-                srv_label = f"{disp_lbl} → {r['service']}" if disp_lbl != r["service"] else r["service"]
-                formatted_rows.append(
-                    f"• {r.get('flag', '🌐')} 🔹 **[{srv_label}]** {r['country']} (`{r['range']}`) 🏷 Tag: `{clean_t or 'N/A'}`"
-                )
-            ranges_text = "\n".join(formatted_rows) or "No active ranges configured."
+            ranges_text = "\n".join(
+                [
+                    f"• {r.get('flag', '🌐')} 🔹 **[{r['service']}]** {r['country']} (`{r['range']}`) 🏷 Tag: `{r.get('tag') or 'N/A'}`"
+                    for r in managed_ranges
+                ]
+            ) or "No active ranges configured."
         else:
             ranges_text = "\n".join(
                 [f"• {r.get('flag', '🌐')} 🔹 **[{r['service']}]** {r['country']} (`{r['range']}`)" for r in managed_ranges]
@@ -3347,16 +3279,9 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = prov
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
         if prov == "slvirtual":
-            prompt_fmt = (
-                "`Display Name | SL_Code | Country | Range(s) | Tag`\n"
-                "👉 *Example (Custom Name + Multi-Prefix):* `Facebook VIP | FB | Ethiopia | 251917,251913,251719 | SLVN-ETH-4`\n"
-                "👉 *Or Standard:* `FB | Ethiopia | 251917,251913 | SLVN-ETH-4`"
-            )
+            prompt_fmt = "`Service | Country | Range | Tag`\n👉 *Example:* `FB | Ethiopia | 251 | SLVN-ETH-4`"
         else:
-            prompt_fmt = (
-                "`Service Name | Country | Range(s)`\n"
-                "👉 *Example:* `WhatsApp VIP | Ivory Coast | 22501XXX,22505XXX,22507XXX`"
-            )
+            prompt_fmt = "`Service | Country | Range`\n👉 *Example:* `WhatsApp | Ivory Coast | 22501XXX`"
         await query.message.reply_text(
             f"✍ **Send configuration for {prov_label}:**\n\n{prompt_fmt}",
             parse_mode="Markdown",
@@ -3371,41 +3296,18 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             await query.edit_message_text("❌ No active ranges found to delete.")
             return
 
-        ud = context.user_data if isinstance(context.user_data, dict) else {}
-        del_map = {}
         keyboard = []
-        for idx, r in enumerate(managed_ranges):
-            del_map[str(idx)] = (prov, r["service"], r["range"])
-            if prov == "slvirtual":
-                clean_t, disp_lbl = _decode_slv_tag_and_display(r.get("tag", ""), r["service"])
-                tag_suffix = f" [{clean_t}]" if clean_t else ""
-                lbl_srv = f"{disp_lbl} ({r['service']})" if disp_lbl != r["service"] else r["service"]
-            else:
-                tag_suffix = f" [{r['tag']}]" if r.get("tag") else ""
-                lbl_srv = r["service"]
+        for r in managed_ranges:
+            tag_suffix = f" [{r['tag']}]" if r.get("tag") else ""
             keyboard.append([
                 InlineKeyboardButton(
-                    f"❌ Delete {r.get('flag', '🌐')} {lbl_srv} ({r['range']}){tag_suffix}",
-                    callback_data=f"admin_del_idx_{idx}",
+                    f"❌ Delete {r.get('flag', '🌐')} {r['service']} ({r['range']}){tag_suffix}",
+                    callback_data=f"admin_del_{prov}_{r['service']}_{r['range']}",
                     style=random_btn_style(),
                 )
             ])
-        ud["admin_del_map"] = del_map
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
         await query.edit_message_text("🗑 **Select range to delete:**", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
-
-    elif data.startswith("admin_del_idx_"):
-        idx_key = data.replace("admin_del_idx_", "", 1)
-        ud = context.user_data if isinstance(context.user_data, dict) else {}
-        target = (ud.get("admin_del_map") or {}).get(idx_key)
-        if target:
-            prov_to_del, srv_to_del, range_to_del = target
-            await asyncio.to_thread(db_delete_specific_range, range_to_del, srv_to_del, prov_to_del)
-            invalidate_liveaccess_cache()
-            await query.answer(f"Deleted {srv_to_del} range {range_to_del}", show_alert=True)
-            await query.edit_message_text(f"✅ **Range `{range_to_del}` for service `{srv_to_del}` deleted.**", parse_mode="Markdown")
-        else:
-            await query.answer("Session expired. Re-open Delete Range.", show_alert=True)
 
     elif data.startswith("admin_del_"):
         rest = data.replace("admin_del_", "", 1)
@@ -3611,69 +3513,6 @@ async def _allocate_single_provider_number(
     return None
 
 
-async def _allocate_with_prefix_fallback(
-    provider: str,
-    multi_range_val: str,
-    api_service: str,
-    tag: str,
-    country: str,
-) -> tuple[list[tuple[str, str, str | None, int | str | None]], str]:
-    """
-    Randomly picks a starting prefix from saved multi-prefix entries and automatically
-    falls back across all remaining saved prefixes if out of stock or an API error occurs.
-    """
-    prefixes = _split_range_prefixes(multi_range_val)
-    if not prefixes:
-        return [], multi_range_val
-
-    shuffled_prefixes = random.sample(prefixes, len(prefixes))
-    for idx, candidate_prefix in enumerate(shuffled_prefixes):
-        raw_allocs = list(await asyncio.gather(
-            _allocate_single_provider_number(
-                provider=provider,
-                range_val=candidate_prefix,
-                service=api_service,
-                tag=tag,
-                country=country,
-            ),
-            _allocate_single_provider_number(
-                provider=provider,
-                range_val=candidate_prefix,
-                service=api_service,
-                tag=tag,
-                country=country,
-            ),
-        ))
-        if not any(raw_allocs):
-            await asyncio.sleep(0.15)
-            raw_allocs.append(await _allocate_single_provider_number(
-                provider=provider,
-                range_val=candidate_prefix,
-                service=api_service,
-                tag=tag,
-                country=country,
-            ))
-
-        seen_nums = set()
-        results = []
-        for entry in raw_allocs:
-            if entry:
-                alloc_key, num_val, row_country, req_id = entry
-                if num_val and num_val not in seen_nums:
-                    seen_nums.add(num_val)
-                    results.append((alloc_key, num_val, row_country, req_id))
-
-        if results:
-            return results, candidate_prefix
-
-        logging.info(
-            f"[prefix-fallback] Prefix '{candidate_prefix}' had no stock for {provider}/{api_service} "
-            f"({idx + 1}/{len(shuffled_prefixes)} tried); falling back..."
-        )
-
-    return [], shuffled_prefixes[0]
-
-
 async def user_provision_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await enforce_force_join(update, context):
         return
@@ -3681,7 +3520,6 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
     query = update.callback_query
     data = query.data
     chat_id = query.message.chat_id
-    ud = context.user_data if isinstance(context.user_data, dict) else {}
 
     if data.startswith("get_srv_"):
         await query.answer()
@@ -3700,20 +3538,16 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             prov = r.get("provider", "zebrasms")
             c_key = (r.get("country") or "").strip().lower()
             t_key = (r.get("tag") or "").strip().lower()
-            disp_key = (r.get("display_service") or r.get("service") or "").strip().lower()
-            dedupe_k = (c_key, t_key, disp_key) if prov == "slvirtual" else (c_key, disp_key)
+            dedupe_k = (c_key, t_key) if prov == "slvirtual" else c_key
             if c_key and dedupe_k not in seen_keys:
                 seen_keys.add(dedupe_k)
                 unique_country_ranges.append(r)
 
-        range_lookup = ud.setdefault("range_lookup", {})
         country_buttons = []
-        for idx, r in enumerate(unique_country_ranges):
+        for r in unique_country_ranges:
             prov = r.get("provider", "zebrasms")
             tag_val = (r.get("tag") or "").strip()
-            lookup_key = f"{prov}_{idx}_{abs(hash((r.get('display_service', ''), r['range'], tag_val))) % 100000}"
-            range_lookup[lookup_key] = dict(r)
-            cb = f"prov_idx_{lookup_key}"
+            cb = f"prov_{prov}_{r['range']}_{tag_val}" if prov == "slvirtual" else f"prov_{prov}_{r['range']}"
             btn_label = f"{r['flag']} {r['country']} ({tag_val})" if (prov == "slvirtual" and tag_val) else f"{r['flag']} {r['country']}"
             country_buttons.append(InlineKeyboardButton(btn_label, callback_data=cb, style=random_btn_style()))
 
@@ -3733,7 +3567,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         await query.answer()
         all_ranges = await get_live_and_managed_ranges()
         services = sorted(list(set(
-            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("service") or "")
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
         )))
         if not services:
             await query.edit_message_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
@@ -3752,6 +3586,21 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         is_change = data.startswith("change_")
         clean_data = data.replace("change_", "", 1) if is_change else data.replace("prov_", "", 1)
 
+        parts = clean_data.split("_", 2)
+        chosen_provider = parts[0]
+        if chosen_provider == "slvirtual" and len(parts) == 3:
+            selected_range = parts[1]
+            target_tag = parts[2]
+        elif len(parts) == 3:
+            selected_range = f"{parts[1]}_{parts[2]}"
+            target_tag = ""
+        elif len(parts) == 2:
+            selected_range = parts[1]
+            target_tag = ""
+        else:
+            selected_range = parts[0]
+            target_tag = ""
+
         if is_change:
             try:
                 await query.message.delete()
@@ -3759,88 +3608,64 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 logging.error(f"Error deleting old number message: {e}")
 
         all_ranges = await get_live_and_managed_ranges()
-        matched_item = {}
-        lookup_key_used = None
-
-        if clean_data.startswith("idx_"):
-            lookup_key_used = clean_data.replace("idx_", "", 1)
-            cached_entry = (ud.get("range_lookup") or {}).get(lookup_key_used)
-            if cached_entry:
-                # Refresh from all_ranges if still present so latest DB updates apply
-                matched_item = next(
-                    (
-                        r for r in all_ranges
-                        if r.get("provider", "zebrasms") == cached_entry.get("provider", "zebrasms")
-                        and r.get("range") == cached_entry.get("range")
-                        and (r.get("display_service") or r.get("service")) == (cached_entry.get("display_service") or cached_entry.get("service"))
-                        and (cached_entry.get("provider") != "slvirtual" or r.get("tag", "") == cached_entry.get("tag", ""))
-                    ),
-                    cached_entry,
-                )
-            else:
-                prov_guess = lookup_key_used.split("_", 1)[0]
-                matched_item = next(
-                    (r for r in all_ranges if r.get("provider", "zebrasms") == prov_guess),
-                    all_ranges[0] if all_ranges else {},
-                )
-        else:
-            parts = clean_data.split("_", 2)
-            chosen_provider = parts[0]
-            if chosen_provider == "slvirtual" and len(parts) == 3:
-                selected_range = parts[1]
-                target_tag = parts[2]
-            elif len(parts) == 3:
-                selected_range = f"{parts[1]}_{parts[2]}"
-                target_tag = ""
-            elif len(parts) == 2:
-                selected_range = parts[1]
-                target_tag = ""
-            else:
-                selected_range = parts[0]
-                target_tag = ""
-
-            matched_item = next(
-                (
-                    r for r in all_ranges
-                    if r["range"] == selected_range
-                    and r.get("provider", "zebrasms") == chosen_provider
-                    and (chosen_provider != "slvirtual" or r.get("tag", "") == target_tag)
-                ),
-                next(
-                    (r for r in all_ranges if r["range"] == selected_range and r.get("provider", "zebrasms") == chosen_provider),
-                    next((r for r in all_ranges if r["range"] == selected_range), {"range": selected_range, "provider": chosen_provider, "tag": target_tag}),
-                ),
-            )
-
-        chosen_provider = matched_item.get("provider", "zebrasms")
-        selected_range = matched_item.get("range", "")
-        prefixes_list = _split_range_prefixes(selected_range)
-        first_prefix = prefixes_list[0] if prefixes_list else selected_range
-        c_name, flag_icon = auto_detect_country_and_flag(matched_item.get("country", ""), first_prefix)
-        stored_tag = (matched_item.get("tag") or "").strip()
-        # Separate real API service code (e.g. 'FB') from custom UI display name (e.g. 'Facebook VIP')
-        api_srv_name = (matched_item.get("service") or "WhatsApp").strip()
-        disp_srv_name = (matched_item.get("display_service") or api_srv_name).strip()
-
-        loading_range_label = (
-            f"{len(prefixes_list)} prefixes ({prefixes_list[0]}...)"
-            if len(prefixes_list) > 1
-            else selected_range
+        matched_item = next(
+            (
+                r for r in all_ranges
+                if r["range"] == selected_range
+                and r.get("provider", "zebrasms") == chosen_provider
+                and (chosen_provider != "slvirtual" or r.get("tag", "") == target_tag)
+            ),
+            next(
+                (r for r in all_ranges if r["range"] == selected_range and r.get("provider", "zebrasms") == chosen_provider),
+                next((r for r in all_ranges if r["range"] == selected_range), {}),
+            ),
         )
+
+        c_name, flag_icon = auto_detect_country_and_flag(matched_item.get("country", ""), selected_range)
+        stored_tag = (matched_item.get("tag") or target_tag or "").strip()
+        srv_name = matched_item.get("service", "WhatsApp")
+
         loading_msg = await context.bot.send_message(
             chat_id=chat_id,
-            text=f"⏳ Requesting fresh number for {flag_icon} range `{loading_range_label}`...",
+            text=f"⏳ Requesting fresh number for {flag_icon} range `{selected_range}`...",
             parse_mode="Markdown"
         )
 
+        allocated_results = []
         await asyncio.sleep(0.2)
-        allocated_results, winning_prefix = await _allocate_with_prefix_fallback(
-            provider=chosen_provider,
-            multi_range_val=selected_range,
-            api_service=api_srv_name,
-            tag=stored_tag,
-            country=matched_item.get("country", c_name),
-        )
+
+        raw_allocs = list(await asyncio.gather(
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
+        ))
+        if not any(raw_allocs):
+            await asyncio.sleep(0.3)
+            raw_allocs.append(await _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ))
+        seen_nums = set()
+        for entry in raw_allocs:
+            if entry:
+                alloc_key, num_val, row_country, req_id = entry
+                if num_val and num_val not in seen_nums:
+                    seen_nums.add(num_val)
+                    allocated_results.append((alloc_key, num_val, row_country, req_id))
 
         if allocated_results:
             first_entry = allocated_results[0]
@@ -3862,7 +3687,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         "flag": num_flag,
                         "number": allocated_num,
                         "provider": chosen_provider,
-                        "service": disp_srv_name,
+                        "service": matched_item.get("display_service") or matched_item.get("service", "OTP"),
                         "request_id": req_id if chosen_provider == "mknetwork" else None,
                         "rental_id": req_id if chosen_provider == "slvirtual" else None,
                         "first_name": rand_fname,
@@ -3874,7 +3699,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num)), style=random_btn_style())]
                     )
 
-            srv_badge = em_service(disp_srv_name, "✅")
+            srv_badge = em_service(srv_name, "✅")
             flag_badge = em_flag(final_country_name, final_flag)
             tag_line = f"\n{em('🏷', '🏷')} <b>Batch Tag:</b> <code>{html.escape(stored_tag)}</code>" if (chosen_provider == "slvirtual" and stored_tag) else ""
             msg = (
@@ -3883,10 +3708,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 f"{em('👤', '👤')} <b>Last Name:</b> <code>{html.escape(rand_lname)}</code>{tag_line}"
             )
 
-            if lookup_key_used:
-                change_cb = f"change_idx_{lookup_key_used}"
-            else:
-                change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}" if chosen_provider == "slvirtual" else f"change_{chosen_provider}_{selected_range}"
+            change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}" if chosen_provider == "slvirtual" else f"change_{chosen_provider}_{selected_range}"
             action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
             safe_ch_url = _sanitize_button_url(CHANNEL_URL)
             if safe_ch_url:
@@ -4303,53 +4125,25 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         prov = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range")
 
         if prov == "slvirtual":
-            pipe_count = text.count("|")
-            if pipe_count not in (2, 3, 4):
-                await msg.reply_text(
-                    "⚠️ **Format Error!** Use:\n"
-                    "`Display Name | SL_Code | Country | Range(s) | Tag`\n"
-                    "or `SL_Code | Country | Range(s) | Tag`",
-                    parse_mode="Markdown",
-                )
+            if text.count("|") not in (2, 3):
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range | Tag`", parse_mode="Markdown")
                 return
             parts = [p.strip() for p in text.split("|")]
-            if pipe_count == 4:
-                # Display Name | SL_Code | Country | Range(s) | Tag
-                display_service = parts[0]
-                service = parts[1].upper()
-                country = parts[2]
-                range_val = _normalize_multi_prefixes(parts[3])
-                tag_val = parts[4]
-            else:
-                # 3 or 4 parts: supports "Facebook VIP (FB) | Country | Range | Tag" or "FB | Country | Range | Tag"
-                raw_srv_part = parts[0]
-                paren_match = re.match(r"^(.+?)\s*\(([^()]+)\)\s*$", raw_srv_part)
-                if paren_match:
-                    display_service = paren_match.group(1).strip()
-                    service = paren_match.group(2).strip().upper()
-                else:
-                    service = raw_srv_part.upper()
-                    display_service = service
-                country = parts[1]
-                range_val = _normalize_multi_prefixes(parts[2])
-                tag_val = parts[3] if len(parts) == 4 else ""
+            service = parts[0].upper()
+            country = parts[1]
+            range_val = re.sub(r"\s+", "", parts[2])
+            tag_val = parts[3] if len(parts) == 4 else ""
         else:
             if text.count("|") != 2:
-                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range(s)`", parse_mode="Markdown")
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
                 return
             parts = [p.strip() for p in text.split("|")]
             service = parts[0]
-            display_service = service
             country = parts[1]
-            range_val = _normalize_multi_prefixes(parts[2])
+            range_val = re.sub(r"\s+", "", parts[2])
             tag_val = ""
 
-        if not range_val:
-            await msg.reply_text("⚠️ **Format Error!** At least one valid range prefix is required.", parse_mode="Markdown")
-            return
-
-        prefixes_saved = _split_range_prefixes(range_val)
-        c_name, detected_flag = auto_detect_country_and_flag(country, prefixes_saved[0])
+        c_name, detected_flag = auto_detect_country_and_flag(country, range_val)
 
         saved_ok = await asyncio.to_thread(
             db_add_managed_range,
@@ -4359,7 +4153,6 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             range_val,
             prov,
             tag_val,
-            display_service,
         )
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         invalidate_liveaccess_cache()
@@ -4367,16 +4160,8 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
         if saved_ok:
             tag_info = f"\n🏷 Tag: `{tag_val or 'None'}`" if prov == "slvirtual" else ""
-            srv_info = (
-                f"`{display_service}` (SL Code: `{service}`)"
-                if display_service != service
-                else f"`{service}`"
-            )
             await msg.reply_text(
-                f"✅ **Successfully saved range ({len(prefixes_saved)} prefix{'es' if len(prefixes_saved) != 1 else ''})!**\n"
-                f"📌 Service: {srv_info}\n"
-                f"{detected_flag} Country: `{c_name}`\n"
-                f"🔢 Range(s): `{range_val}`{tag_info}",
+                f"✅ **Successfully saved range!**\n📌 Service: `{service}`\n{detected_flag} Country: `{c_name}`\n🔢 Range: `{range_val}`{tag_info}",
                 parse_mode="Markdown",
                 reply_markup=get_main_keyboard(),
             )
@@ -4391,7 +4176,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if "Get Number" in text:
         all_ranges = await get_live_and_managed_ranges()
         services = sorted(list(set(
-            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("service") or "")
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
         )))
         if not services:
             await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
