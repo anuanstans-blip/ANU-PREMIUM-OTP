@@ -54,6 +54,9 @@ ZENEX_WEB_BASE_URL = os.getenv("ZENEX_WEB_BASE_URL", "https://www.zenexnetwork.c
 SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '\"")
 SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" '\"")
 
+AXMIR_API_KEY = os.getenv("AXMIR_API_KEY", "").strip(" '\"")
+AXMIR_BASE_URL = os.getenv("AXMIR_BASE_URL", "https://axnumberserver.shop/number/api").strip(" '\"")
+
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '\"")
@@ -153,6 +156,7 @@ _liveaccess_cache = {
     "zebra_live_rows": [],
     "mk_access_items": [],
     "zenex_active_ranges": [],
+    "axmir_live_services": [],
     "updated_at": 0.0,
 }
 _liveaccess_lock = asyncio.Lock()
@@ -1771,6 +1775,88 @@ zenex_client = ZenexClient(ZENEX_API_KEY) if ZENEX_API_KEY else None
 slv_client = SLVirtualNumberClient(SLV_API_KEY) if SLV_API_KEY else None
 
 
+# --- AXMIR SMS API Client ---
+
+class AxmirSMSClient:
+    """Client for AXMIR SMS API (https://axnumberserver.shop/number/api)."""
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.base_url = AXMIR_BASE_URL.rstrip("/")
+        self.headers = {"Content-Type": "application/json"}
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=6.0,
+            limits=httpx.Limits(max_keepalive_connections=50, max_connections=200),
+        )
+
+    async def get_live_access(self) -> dict:
+        """GET /liveaccess?api_key=..."""
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/liveaccess",
+                params={"api_key": self.api_key},
+            )
+            if response.status_code != 200:
+                logging.warning(f"[axmir liveaccess] HTTP {response.status_code}: {response.text[:200]}")
+                return {"status": "error", "data": {"services": []}}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[axmir liveaccess] Request error: {e}")
+            return {"status": "error", "data": {"services": []}}
+
+    async def get_number(self, rid: str) -> dict:
+        """POST /getnumber with {"api_key": ..., "rid": ...}."""
+        try:
+            payload = {"api_key": self.api_key, "rid": str(rid).strip()}
+            response = await self.client.post(
+                f"{self.base_url}/getnumber",
+                headers=self.headers,
+                json=payload,
+            )
+            print(f"AxmirSMS getnumber Response [{response.status_code}]: {response.text}")
+            if response.status_code != 200:
+                return {"status": "error", "message": f"HTTP {response.status_code}"}
+            return response.json()
+        except Exception as e:
+            print(f"AxmirSMS getnumber Exception: {e}")
+            return {"status": "error", "message": str(e)}
+
+    async def check_otp(self, number: str) -> dict:
+        """GET /otp?number={phone}."""
+        digits = re.sub(r"\D", "", str(number or ""))
+        if not digits:
+            return {"status": "error"}
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/otp",
+                params={"number": digits},
+            )
+            if response.status_code != 200:
+                return {"status": "error"}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[axmir otp] Request error for {digits}: {e}")
+            return {"status": "error"}
+
+    async def get_success_otp(self) -> dict:
+        """GET /success_otp?api_key=..."""
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/success_otp",
+                params={"api_key": self.api_key},
+            )
+            if response.status_code != 200:
+                return {"status": "error", "otps": []}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[axmir success_otp] Request error: {e}")
+            return {"status": "error", "otps": []}
+
+
+axmir_client = AxmirSMSClient(AXMIR_API_KEY) if AXMIR_API_KEY else None
+
+
 def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
     provider_label_map: dict[tuple[str, str], str] = {}
     base_provider_counts: dict[str, int] = {}
@@ -1859,6 +1945,21 @@ async def _build_live_and_managed_ranges() -> list:
 
     # 2. Fetch live ranges from ZebraSMS
     zebra_live_rows = list(_liveaccess_cache.get("zebra_live_rows") or [])
+    if provider == "axmir" and axmir_client:
+        res = await axmir_client.get_number(rid=range_val)
+        if isinstance(res, dict) and str(res.get("status") or "").lower() == "success":
+            row = res.get("data") if isinstance(res.get("data"), dict) else res
+            num_val = row.get("number") or row.get("phone")
+            country_val = row.get("country")
+            if num_val:
+                num_str = str(num_val).strip()
+                if not num_str.startswith("+") and num_str.isdigit():
+                    num_str = f"+{num_str}"
+                digits_clean = re.sub(r"\D", "", num_str)
+                alloc_key = f"axmir_{digits_clean}" if digits_clean else num_str
+                return alloc_key, num_str, country_val, None
+        return None
+
     if zebrasms_client:
         res = await zebrasms_client.get_live_access()
         if isinstance(res, dict) and res.get("meta", {}).get("code") == 0:
@@ -2016,9 +2117,42 @@ async def _build_live_and_managed_ranges() -> list:
             ):
                 live_added += 1
 
+    # 5. Fetch live ranges from AXMIR SMS (GET /liveaccess)
+    axmir_services = list(_liveaccess_cache.get("axmir_live_services") or [])
+    if axmir_client:
+        ax_res = await axmir_client.get_live_access()
+        if isinstance(ax_res, dict) and str(ax_res.get("status") or "").lower() == "success":
+            ax_data = ax_res.get("data") if isinstance(ax_res.get("data"), dict) else {}
+            fetched_ax = ax_data.get("services") or ax_data.get("rows") or []
+            if fetched_ax:
+                axmir_services = fetched_ax
+                _liveaccess_cache["axmir_live_services"] = fetched_ax
+        elif axmir_services:
+            logging.warning("[axmir liveaccess] API error/rate-limit; preserving previous Axmir live ranges.")
+
+    for svc_item in axmir_services:
+        if not isinstance(svc_item, dict):
+            continue
+        srv = str(svc_item.get("sid") or svc_item.get("service") or svc_item.get("sender") or "").strip()
+        country = str(svc_item.get("country") or "").strip()
+        for rng in (svc_item.get("ranges") or []):
+            r_str = str(rng or "").strip()
+            if srv and r_str and is_allowed_social_sender(srv):
+                if add_range_entry(
+                    srv=srv,
+                    rng=r_str,
+                    country=country,
+                    flag="",
+                    provider="axmir",
+                    from_db=False,
+                    enforce_cap=True,
+                ):
+                    live_added += 1
+
     logging.info(
         f"[ranges] zebra_rows={len(zebra_live_rows)}, mk_items={len(mk_items)}, "
-        f"zenex_items={len(zenex_items)}, db_rows={len(managed_rows)}, live_added={live_added}"
+        f"zenex_items={len(zenex_items)}, axmir_items={len(axmir_services)}, "
+        f"db_rows={len(managed_rows)}, live_added={live_added}"
     )
 
     combined = []
@@ -2856,6 +2990,39 @@ async def global_slv_poller(app):
         await asyncio.sleep(3.0)
 
 
+async def global_axmir_poller(app):
+    """Polls AXMIR SMS GET /otp?number=... for active axmir allocations."""
+    while True:
+        try:
+            if axmir_client and active_allocations:
+                ax_entries = [
+                    (alloc_key, info)
+                    for alloc_key, info in list(active_allocations.items())
+                    if info.get("provider") == "axmir" and info.get("number")
+                ]
+                for alloc_key, info in ax_entries:
+                    num_str = str(info.get("number") or "")
+                    digits = re.sub(r"\D", "", num_str)
+                    if not digits:
+                        continue
+                    res = await axmir_client.check_otp(digits)
+                    if isinstance(res, dict) and str(res.get("status") or "").lower() == "success":
+                        msg_text = str(res.get("full_msg") or res.get("message") or "")
+                        otp_val = str(res.get("otp") or res.get("code") or extract_code(msg_text))
+                        sender_val = str(info.get("service") or "AXMIR")
+                        target_num = str(res.get("number") or num_str)
+                        clean_target = re.sub(r"\D", "", target_num)
+                        if not target_num.startswith("+") and clean_target.isdigit():
+                            target_num = f"+{clean_target}"
+                        await dispatch_otp(app, info, target_num, otp_val, sender_val, msg_text)
+                        active_allocations.pop(alloc_key, None)
+                    await asyncio.sleep(0.35)
+        except Exception as e:
+            logging.error(f"Error in AxmirSMS global poller: {e}")
+
+        await asyncio.sleep(3.5)
+
+
 async def fake_sms_generator_loop(app):
     while True:
         try:
@@ -2869,7 +3036,7 @@ async def fake_sms_generator_loop(app):
                     flag_icon = chosen_range["flag"]
                     range_prefix = re.sub(r"\D", "", chosen_range["range"])[:5]
 
-                    simulated_num = f"+{range_prefix}{''.join([str(random.randint(0, 9)) for _ in range(5)])}"
+                    simulated_num = f"+{range_prefix}{''.join([str(random.randint(0, 9)) for _ in range(6)])}"
                     otp = str(random.randint(100000, 999999))
                     msg_text = f"<#> {otp} is your {app_name} verification code."
                     masked_num = mask_phone_number(simulated_num)
@@ -2991,6 +3158,9 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual", style=random_btn_style()),
         ],
         [
+            InlineKeyboardButton("⚡ Axmir SMS", callback_data="admin_prov_axmir", style=random_btn_style()),
+        ],
+        [
             InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
             InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
         ]
@@ -3006,6 +3176,8 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _format_provider_label(prov: str) -> str:
+    if prov == "axmir":
+        return "Axmir SMS"
     if prov == "slvirtual":
         return "SL Virtual"
     if prov == "zenex":
@@ -3071,6 +3243,9 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             [
                 InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
                 InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual", style=random_btn_style()),
+            ],
+            [
+                InlineKeyboardButton("⚡ Axmir SMS", callback_data="admin_prov_axmir", style=random_btn_style()),
             ],
             [
                 InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
@@ -3177,7 +3352,8 @@ async def _allocate_single_provider_number(
             country_val = d.get("country")
             if num_val:
                 num_str = str(num_val).strip()
-                alloc_key = f"slv_{rental_id}" if rental_id else f"slv_{re.sub(r'\\D', '', num_str)}"
+                slv_digits = re.sub(r"\D", "", num_str)
+                alloc_key = f"slv_{rental_id}" if rental_id else f"slv_{slv_digits}"
                 return alloc_key, num_str, country_val, rental_id
         return None
 
@@ -3893,6 +4069,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(global_mknetwork_poller(application))
     application.create_task(global_zenex_poller(application))
     application.create_task(global_slv_poller(application))
+    application.create_task(global_axmir_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
@@ -3922,5 +4099,5 @@ if __name__ == "__main__":
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
 
-    print("🤖 Bot running with high-concurrency ZebraSMS + MK Network v3 + Zenex + SL Virtual integration...")
+    print("🤖 Bot running with high-concurrency ZebraSMS + MK Network v3 + Zenex + SL Virtual + Axmir SMS integration...")
     app.run_polling(drop_pending_updates=True)
