@@ -3402,6 +3402,21 @@ async def _allocate_single_provider_number(
                     return alloc_key, str(num_val), country_val, None
         return None
 
+    if provider == "axmir" and axmir_client:
+        res = await axmir_client.get_number(rid=range_val)
+        if isinstance(res, dict) and str(res.get("status") or "").lower() == "success":
+            row = res.get("data") if isinstance(res.get("data"), dict) else res
+            num_val = row.get("number") or row.get("phone")
+            country_val = row.get("country")
+            if num_val:
+                num_str = str(num_val).strip()
+                if not num_str.startswith("+") and num_str.isdigit():
+                    num_str = f"+{num_str}"
+                digits_clean = re.sub(r"\D", "", num_str)
+                alloc_key = f"axmir_{digits_clean}" if digits_clean else num_str
+                return alloc_key, num_str, country_val, None
+        return None
+
     if zebrasms_client:
         res = await zebrasms_client.get_number(range_val=range_val)
         if isinstance(res, dict) and res.get("meta", {}).get("code") == 0:
