@@ -45,11 +45,14 @@ ZEBRASMS_API_KEY = os.getenv("ZEBRASMS_API_KEY", "Q32FDUSCCGF").strip(" '\"")
 ZEBRASMS_BASE_URL = os.getenv("ZEBRASMS_BASE_URL", "https://api.zebrasms.com/api/v1").strip(" '\"")
 
 MKNETWORK_API_KEY = os.getenv("MKNETWORK_API_KEY", "").strip(" '\"")
-MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://mknetworkbd.com/api/v2/public").strip(" '\"")
+MKNETWORK_BASE_URL = os.getenv("MKNETWORK_BASE_URL", "https://v1mknetwork.com/api/v3/public").strip(" '\"")
 
 ZENEX_API_KEY = os.getenv("ZENEX_API_KEY", "").strip(" '")
 ZENEX_CORE_BASE_URL = os.getenv("ZENEX_CORE_BASE_URL", "https://api.zenexnetwork.com").strip(" '")
 ZENEX_WEB_BASE_URL = os.getenv("ZENEX_WEB_BASE_URL", "https://www.zenexnetwork.com").strip(" '")
+
+SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '\"")
+SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" '\"")
 
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
@@ -65,10 +68,6 @@ known_group_ids: set[int] = {
 }
 
 # Force-Join Channels & Groups Configuration
-# Format in env FORCE_JOIN_CHATS (JSON list or semicolon-separated entries):
-#   JSON: [{"chat_id": -1001234567890, "url": "https://t.me/+xxxx", "title": "Main Group"}]
-#   Text: -1001234567890|https://t.me/+xxxx|Main Group; @mychannel|https://t.me/mychannel|Main Channel
-# If FORCE_JOIN_CHATS is empty, falls back automatically to CHANNEL_CHAT_ID / CHANNEL_URL and tracked groups.
 def _load_force_join_chats() -> list[dict]:
     raw = os.getenv("FORCE_JOIN_CHATS", "").strip(" '\"")
     parsed: list[dict] = []
@@ -158,9 +157,12 @@ _liveaccess_cache = {
 }
 _liveaccess_lock = asyncio.Lock()
 
-# Fallback default ranges for ZebraSMS
+# Fallback default ranges
 DEFAULT_RANGES_ZEBRA = [
     {"service": "WhatsApp", "country": "Ivory Coast", "flag": "🇨🇮", "range": "22501XXX", "provider": "zebrasms"},
+]
+DEFAULT_RANGES_SLV = [
+    {"service": "WhatsApp", "country": "Italy", "flag": "🇮🇹", "range": "39324", "tag": "SLVN-ITA-1", "provider": "slvirtual"},
 ]
 
 # --- Social Media Sender ID Filter ---
@@ -527,7 +529,6 @@ LAST_NAMES_1000 = [
     "Mukasa", "Kato", "Wasswa", "Ssemakula", "Lubega", "Nakato", "Namukasa", "Nalwanga",
 ]
 
-# Deduplicate while preserving order and trim/pad cleanly to 1,000 entries each
 FIRST_NAMES_1000 = list(dict.fromkeys(
     n.strip() for n in FIRST_NAMES_1000 if n.strip() and "frece" not in n.strip().lower()
 ))
@@ -609,10 +610,21 @@ def db_get_all_groups() -> list[int]:
 
 
 def db_get_managed_ranges(provider: str = None) -> list:
+    if provider == "slvirtual":
+        if not supabase:
+            return list(DEFAULT_RANGES_SLV)
+        try:
+            response = supabase.table("managed_ranges").select("*").eq("provider", "slvirtual").execute()
+            return response.data if response.data else []
+        except Exception as e:
+            logging.error(f"Error fetching SL Virtual ranges from Supabase: {e}")
+            return []
+
     if not supabase:
+        rows = list(DEFAULT_RANGES_ZEBRA) + list(DEFAULT_RANGES_SLV)
         if provider:
-            return [r for r in DEFAULT_RANGES_ZEBRA if r.get("provider", "zebrasms") == provider]
-        return list(DEFAULT_RANGES_ZEBRA)
+            return [r for r in rows if r.get("provider", "zebrasms") == provider]
+        return rows
     try:
         query = supabase.table("managed_ranges_zebra").select("*")
         if provider:
@@ -625,18 +637,65 @@ def db_get_managed_ranges(provider: str = None) -> list:
 
 
 def db_get_all_managed_ranges() -> list:
-    """Retrieve all managed ranges across providers."""
+    """Retrieve all managed ranges across providers (managed_ranges_zebra + SL Virtual managed_ranges)."""
     if not supabase:
-        return list(DEFAULT_RANGES_ZEBRA)
+        return list(DEFAULT_RANGES_ZEBRA) + list(DEFAULT_RANGES_SLV)
+
+    combined: list[dict] = []
     try:
         response = supabase.table("managed_ranges_zebra").select("*").execute()
-        return response.data if response.data else []
+        if response.data:
+            combined.extend(response.data)
     except Exception as e:
-        logging.error(f"Error fetching all ranges from Supabase: {e}")
-        return []
+        logging.error(f"Error fetching managed_ranges_zebra from Supabase: {e}")
+
+    try:
+        slv_resp = supabase.table("managed_ranges").select("*").eq("provider", "slvirtual").execute()
+        if slv_resp.data:
+            for r in slv_resp.data:
+                row_copy = dict(r)
+                row_copy["provider"] = "slvirtual"
+                combined.append(row_copy)
+    except Exception as e:
+        logging.error(f"Error fetching SL Virtual managed_ranges from Supabase: {e}")
+
+    return combined
 
 
-def db_add_managed_range(service: str, country: str, flag: str, range_val: str, provider: str) -> bool:
+def db_add_managed_range(
+    service: str,
+    country: str,
+    flag: str,
+    range_val: str,
+    provider: str,
+    tag: str = "",
+) -> bool:
+    if provider == "slvirtual":
+        if not supabase:
+            DEFAULT_RANGES_SLV.append({
+                "service": service,
+                "country": country,
+                "flag": flag,
+                "range": range_val,
+                "tag": tag,
+                "provider": "slvirtual",
+            })
+            return True
+        try:
+            data = {
+                "service": service,
+                "country": country,
+                "flag": flag,
+                "range": range_val,
+                "tag": tag,
+                "provider": "slvirtual",
+            }
+            supabase.table("managed_ranges").upsert(data, on_conflict="service, range, tag").execute()
+            return True
+        except Exception as e:
+            logging.error(f"Error inserting SL Virtual range to Supabase: {e}")
+            return False
+
     if not supabase:
         DEFAULT_RANGES_ZEBRA.append({
             "service": service,
@@ -661,7 +720,23 @@ def db_add_managed_range(service: str, country: str, flag: str, range_val: str, 
         return False
 
 
-def db_delete_specific_range(range_val: str, service: str = None):
+def db_delete_specific_range(range_val: str, service: str = None, provider: str = None):
+    if provider == "slvirtual":
+        if not supabase:
+            DEFAULT_RANGES_SLV[:] = [
+                r for r in DEFAULT_RANGES_SLV
+                if not (r.get("range") == range_val and (not service or r.get("service") == service))
+            ]
+            return
+        try:
+            query = supabase.table("managed_ranges").delete().eq("range", range_val).eq("provider", "slvirtual")
+            if service:
+                query = query.eq("service", service)
+            query.execute()
+        except Exception as e:
+            logging.error(f"Error deleting SL Virtual range from Supabase: {e}")
+        return
+
     if not supabase:
         DEFAULT_RANGES_ZEBRA[:] = [
             r for r in DEFAULT_RANGES_ZEBRA
@@ -678,6 +753,16 @@ def db_delete_specific_range(range_val: str, service: str = None):
 
 
 def db_clear_managed_ranges(provider: str):
+    if provider == "slvirtual":
+        if not supabase:
+            DEFAULT_RANGES_SLV[:] = []
+            return
+        try:
+            supabase.table("managed_ranges").delete().eq("provider", "slvirtual").execute()
+        except Exception as e:
+            logging.error(f"Error clearing SL Virtual ranges from Supabase: {e}")
+        return
+
     if not supabase:
         DEFAULT_RANGES_ZEBRA[:] = [
             r for r in DEFAULT_RANGES_ZEBRA if r.get("provider", "zebrasms") != provider
@@ -897,6 +982,14 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
+     "aruba": ("Aruba", "🇦🇼"),
+    "aw": ("Aruba", "🇦🇼"),
+    "297": ("Aruba", "🇦🇼"),
+    "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "st pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "st. pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "pm": ("Saint Pierre and Miquelon", "🇵🇲"),
+    "508": ("Saint Pierre and Miquelon", "🇵🇲"),
 
     # Oceania
     "australia": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
@@ -954,14 +1047,6 @@ def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: 
 
 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
-    """
-    Classifies incoming OTP source/app and formats a clean status/detail line:
-    - Official FB APK ('Laz+nxCarLW') -> '📱 Facebook official = 💬 is your Facebook code Laz+nxCarLW'
-    - Messenger ('jMNXnpjFPrL') -> '📱 Massanger = 💬 is your Facebook code jMNXnpjFPrL'
-    - FB Lite APK ('H29Q+Fsn4Sr') -> '🔹 Fb lite = 💬 is your Facebook code H29Q+Fsn4Sr'
-    - Browser / HBX / Fast Account / Browser Type App ->
-      '🌐 Via browser/HBX/Fast Account/Browser Type App = 💬 is your Facebook confirmation code m.facebook.com / START WITH FB-<Code> is your facebook code'
-    """
     raw = (msg_text or "").strip()
     lower_msg = raw.lower()
     lower_sender = (sender or "").strip().lower()
@@ -995,84 +1080,130 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
         ):
             return "🌐 Web app"
 
+    is_instagram = (
+        ("instagram" in lower_msg)
+        or ("instagram" in lower_sender)
+        or (lower_sender in ("ig", "insta"))
+        or ("gddgcwrwhvm" in lower_msg)
+        or ("siyrxkrru1t" in lower_msg)
+    )
+
+    if is_instagram:
+        if "gddgcwrwhvm" in lower_msg:
+            return "🔹 IG Lite apk"
+        if "siyrxkrru1t" in lower_msg:
+            return "📱 IG Oficial apk"
+
     cleaned = " ".join(raw.split())
     return cleaned if cleaned else "OTP Received"
 
 
-
 def detect_message_language(text: str) -> str:
-    """
-    Detects message language across world scripts (including Amharic/Ethiopic)
-    and Latin-script languages/OTP phrases.
-    """
+    import unicodedata
+
     s = (text or "").strip()
     if not s:
         return "Unknown"
 
+    cleaned_for_script = re.sub(r"<#>", " ", s)
+    cleaned_for_script = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", cleaned_for_script)
+    cleaned_for_script = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned_for_script)
+
     script_counts = {
-        "Amharic": len(re.findall(r"[\u1200-\u137F]", s)),
-        "Arabic": len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]", s)),
-        "Cyrillic": len(re.findall(r"[\u0400-\u04FF]", s)),
-        "Devanagari": len(re.findall(r"[\u0900-\u097F]", s)),
-        "Bengali": len(re.findall(r"[\u0980-\u09FF]", s)),
-        "Tamil": len(re.findall(r"[\u0B80-\u0BFF]", s)),
-        "Telugu": len(re.findall(r"[\u0C00-\u0C7F]", s)),
-        "Kannada": len(re.findall(r"[\u0C80-\u0CFF]", s)),
-        "Malayalam": len(re.findall(r"[\u0D00-\u0D7F]", s)),
-        "Gujarati": len(re.findall(r"[\u0A80-\u0AFF]", s)),
-        "Punjabi": len(re.findall(r"[\u0A00-\u0A7F]", s)),
-        "Odia": len(re.findall(r"[\u0B00-\u0B7F]", s)),
-        "Sinhala": len(re.findall(r"[\u0D80-\u0DFF]", s)),
-        "Thai": len(re.findall(r"[\u0E00-\u0E7F]", s)),
-        "Lao": len(re.findall(r"[\u0E80-\u0EFF]", s)),
-        "Khmer": len(re.findall(r"[\u1780-\u17FF\u19E0-\u19FF]", s)),
-        "Myanmar": len(re.findall(r"[\u1000-\u109F]", s)),
-        "Tibetan": len(re.findall(r"[\u0F00-\u0FFF]", s)),
-        "Georgian": len(re.findall(r"[\u10A0-\u10FF\u2D00-\u2D2F]", s)),
-        "Armenian": len(re.findall(r"[\u0530-\u058F]", s)),
-        "Hebrew": len(re.findall(r"[\u0590-\u05FF]", s)),
-        "Greek": len(re.findall(r"[\u0370-\u03FF]", s)),
-        "Hangul": len(re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", s)),
-        "Hiragana/Katakana": len(re.findall(r"[\u3040-\u30FF]", s)),
-        "CJK": len(re.findall(r"[\u4E00-\u9FFF]", s)),
-        "Cherokee": len(re.findall(r"[\u13A0-\u13FF\uAB70-\uABBF]", s)),
-        "Canadian Aboriginal": len(re.findall(r"[\u1400-\u167F]", s)),
-        "Mongolian": len(re.findall(r"[\u1800-\u18AF]", s)),
-        "N'Ko": len(re.findall(r"[\u07C0-\u07FF]", s)),
-        "Tifinagh": len(re.findall(r"[\u2D30-\u2D7F]", s)),
-        "Vai": len(re.findall(r"[\uA500-\uA63F]", s)),
+        "Ethiopic": len(re.findall(r"[\u1200-\u137F\u1380-\u139F\u2D80-\u2DDF\uAB00-\uAB2F]", cleaned_for_script)),
+        "Arabic": len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", cleaned_for_script)),
+        "Cyrillic": len(re.findall(r"[\u0400-\u04FF\u0500-\u052F]", cleaned_for_script)),
+        "Devanagari": len(re.findall(r"[\u0900-\u097F]", cleaned_for_script)),
+        "Bengali": len(re.findall(r"[\u0980-\u09FF]", cleaned_for_script)),
+        "Tamil": len(re.findall(r"[\u0B80-\u0BFF]", cleaned_for_script)),
+        "Telugu": len(re.findall(r"[\u0C00-\u0C7F]", cleaned_for_script)),
+        "Kannada": len(re.findall(r"[\u0C80-\u0CFF]", cleaned_for_script)),
+        "Malayalam": len(re.findall(r"[\u0D00-\u0D7F]", cleaned_for_script)),
+        "Gujarati": len(re.findall(r"[\u0A80-\u0AFF]", cleaned_for_script)),
+        "Punjabi": len(re.findall(r"[\u0A00-\u0A7F]", cleaned_for_script)),
+        "Odia": len(re.findall(r"[\u0B00-\u0B7F]", cleaned_for_script)),
+        "Sinhala": len(re.findall(r"[\u0D80-\u0DFF]", cleaned_for_script)),
+        "Thai": len(re.findall(r"[\u0E00-\u0E7F]", cleaned_for_script)),
+        "Lao": len(re.findall(r"[\u0E80-\u0EFF]", cleaned_for_script)),
+        "Khmer": len(re.findall(r"[\u1780-\u17FF\u19E0-\u19FF]", cleaned_for_script)),
+        "Myanmar": len(re.findall(r"[\u1000-\u109F]", cleaned_for_script)),
+        "Tibetan": len(re.findall(r"[\u0F00-\u0FFF]", cleaned_for_script)),
+        "Georgian": len(re.findall(r"[\u10A0-\u10FF\u2D00-\u2D2F]", cleaned_for_script)),
+        "Armenian": len(re.findall(r"[\u0530-\u058F]", cleaned_for_script)),
+        "Hebrew": len(re.findall(r"[\u0590-\u05FF]", cleaned_for_script)),
+        "Greek": len(re.findall(r"[\u0370-\u03FF]", cleaned_for_script)),
+        "Hangul": len(re.findall(r"[\uAC00-\uD7AF\u1100-\u11FF]", cleaned_for_script)),
+        "Hiragana/Katakana": len(re.findall(r"[\u3040-\u30FF]", cleaned_for_script)),
+        "CJK": len(re.findall(r"[\u4E00-\u9FFF]", cleaned_for_script)),
+        "Cherokee": len(re.findall(r"[\u13A0-\u13FF\uAB70-\uABBF]", cleaned_for_script)),
+        "Canadian Aboriginal": len(re.findall(r"[\u1400-\u167F]", cleaned_for_script)),
+        "Mongolian": len(re.findall(r"[\u1800-\u18AF]", cleaned_for_script)),
+        "N'Ko": len(re.findall(r"[\u07C0-\u07FF]", cleaned_for_script)),
+        "Tifinagh": len(re.findall(r"[\u2D30-\u2D7F]", cleaned_for_script)),
+        "Vai": len(re.findall(r"[\uA500-\uA63F]", cleaned_for_script)),
+        "Syriac": len(re.findall(r"[\u0700-\u074F]", cleaned_for_script)),
+        "Thaana": len(re.findall(r"[\u0780-\u07BF]", cleaned_for_script)),
     }
 
     top_script, top_cnt = max(script_counts.items(), key=lambda kv: kv[1])
     if top_cnt >= 1:
-        # Distinguish specific languages inside shared scripts when clear markers exist
-        if top_script == "Amharic":
-            if re.search(r"[\u1270-\u1277\u12E8-\u12EF\u1360-\u1368]", s) and re.search(r"\b(ትግርኛ|ኮድ|መልእክት)\b", s):
+        if top_script == "CJK" and script_counts["Hiragana/Katakana"] >= 1:
+            return "Japanese"
+
+        if top_script == "Ethiopic":
+            if re.search(r"\b(ትግርኛ|ኮድ|መልእክት|ናይ|እዩ)\b", cleaned_for_script):
                 return "Tigrinya"
             return "Amharic"
 
         if top_script == "Arabic":
-            if re.search(r"[\u0679\u0688\u0691\u0698\u06A9\u06AF\u06BA\u06BE\u06C1\u06CC\u06D2]", s):
+            arabic_words = re.search(
+                r"(رمز|التحقق|تأكيد|خاصتك|الخاص|بك|حسابك|فيسبوك|واتساب|تيليجرام|تسجيل|الدخول|لا تشارك|كود)",
+                cleaned_for_script,
+            )
+            has_arabic_only_letters = bool(re.search(r"[\u0629\u062B\u0630\u0636\u0638]", cleaned_for_script))
+
+            if re.search(r"[\u067C\u0689\u0693\u0696\u069A\u06AB\u06BC\u06D0\u06CD]", cleaned_for_script):
+                return "Pashto"
+            if re.search(r"[\u06B5\u06C6\u06CE\u0695\u06A4]", cleaned_for_script):
+                return "Kurdish"
+            if re.search(r"[\u067B\u067D\u067F\u0680\u0683\u0684\u0687\u068A\u068D\u068F\u0699\u06A6\u06AA\u06B1\u06B3]", cleaned_for_script):
+                return "Sindhi"
+            if re.search(r"[\u0679\u0688\u0691\u06BA\u06BE\u06C1\u06D2]", cleaned_for_script) or re.search(
+                r"(کوڈ|تصدیق|آپ کا|اکاؤنٹ|ہے)", cleaned_for_script
+            ):
                 return "Urdu"
-            if re.search(r"[\u067E\u0686\u0698\u06AF\u06A9\u06CC]", s) and not re.search(r"[\u0643\u064A\u0629]", s):
+            if (
+                re.search(r"[\u067E\u0686\u0698\u06AF]", cleaned_for_script)
+                or re.search(r"(کد|تایید|تأیید|شما|حساب|است|ورود)", cleaned_for_script)
+            ) and not arabic_words and not has_arabic_only_letters:
                 return "Persian"
             return "Arabic"
 
         if top_script == "Cyrillic":
-            if re.search(r"[іїєґІЇЄҐ]", s):
+            if re.search(r"[іїєґІЇЄҐ]", cleaned_for_script):
                 return "Ukrainian"
-            if re.search(r"[ўЎ]", s):
+            if re.search(r"[ўЎ]", cleaned_for_script):
                 return "Belarusian"
-            if re.search(r"[ђћЂЋ]", s):
+            if re.search(r"[ђћЂЋ]", cleaned_for_script):
                 return "Serbian"
-            if re.search(r"[ќѓЌЃ]", s):
+            if re.search(r"[ќѓЌЃ]", cleaned_for_script):
                 return "Macedonian"
-            if re.search(r"[ъЪ]", s) and re.search(r"\b(код|акаунт|потвърждение|вашият|е)\b", s.lower()):
+            if re.search(r"[әғқңөұүһӘҒҚҢӨҰҮҺ]", cleaned_for_script):
+                return "Kazakh"
+            if re.search(r"[ъЪ]", cleaned_for_script) and re.search(
+                r"\b(код|акаунт|потвърждение|вашият|е|за)\b", cleaned_for_script.lower()
+            ):
                 return "Bulgarian"
             return "Russian"
 
+        if top_script == "Devanagari":
+            if re.search(r"\b(कोड|सत्यापन|तपाईंको|खाता|हो)\b", cleaned_for_script):
+                return "Nepali"
+            if re.search(r"\b(तुमचा|पडताळणी|खाते|आहे)\b", cleaned_for_script):
+                return "Marathi"
+            return "Hindi"
+
         script_map = {
-            "Devanagari": "Hindi",
             "Bengali": "Bengali",
             "Tamil": "Tamil",
             "Telugu": "Telugu",
@@ -1099,48 +1230,207 @@ def detect_message_language(text: str) -> str:
             "N'Ko": "N'Ko",
             "Tifinagh": "Tamazight",
             "Vai": "Vai",
+            "Syriac": "Syriac",
+            "Thaana": "Dhivehi",
         }
         return script_map.get(top_script, top_script)
 
-    cleaned = re.sub(r"<#>", " ", s)
-    cleaned = re.sub(r"https?://\S+|www\.\S+|\b[a-z0-9.-]+\.[a-z]{2,}\b", " ", cleaned.lower())
-    cleaned = re.sub(r"\b\d{3,8}\b", " ", cleaned)
-    tokens = set(re.findall(r"[a-zà-öø-ÿ]+", cleaned))
+    def _strip_accents(val: str) -> str:
+        val = val.replace("đ", "d").replace("Đ", "D").replace("ı", "i").replace("İ", "I")
+        val = val.replace("ø", "o").replace("Ø", "O").replace("ł", "l").replace("Ł", "L")
+        nfd = unicodedata.normalize("NFD", val)
+        return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
-    lang_keywords = {
-        "French": {"votre", "code", "confirmation", "facebook", "whatsapp", "verification", "compte", "est", "de", "connexion", "securite", "mot", "passe", "utilisez"},
-        "Spanish": {"tu", "codigo", "de", "confirmacion", "verificacion", "facebook", "whatsapp", "cuenta", "seguridad", "acceso", "es", "para"},
-        "Portuguese": {"seu", "codigo", "de", "confirmacao", "verificacao", "facebook", "whatsapp", "conta", "seguranca", "acesso", "e", "para"},
-        "Indonesian": {"kode", "verifikasi", "konfirmasi", "akun", "anda", "keamanan", "masuk", "adalah"},
-        "Malay": {"kod", "pengesahan", "verifikasi", "akaun", "anda", "keselamatan", "log"},
-        "Vietnamese": {"ma", "xac", "minh", "xac", "thuc", "tai", "khoan", "cua", "ban", "la"},
-        "Turkish": {"dogrulama", "kodu", "hesap", "guvenlik", "icin", "onay", "sifreniz"},
-        "Swahili": {"msimbo", "uthibitisho", "akaunti", "yako", "ni", "wa"},
-        "German": {"dein", "bestatigungscode", "code", "konto", "sicherheit", "fur", "ist"},
-        "Italian": {"il", "tuo", "codice", "di", "conferma", "verifica", "account", "sicurezza"},
-        "Dutch": {"jouw", "je", "code", "bevestigingscode", "verificatiecode", "account", "voor", "is", "veiligheid"},
-        "Polish": {"twoj", "kod", "potwierdzenia", "weryfikacyjny", "konto", "bezpieczenstwo", "logowania"},
-        "Romanian": {"codul", "tau", "de", "confirmare", "verificare", "cont", "securitate", "este"},
-        "Tagalog": {"ang", "iyong", "code", "beripikasyon", "kumpirmasyon", "account", "para", "sa"},
-        "Hausa": {"lambar", "tabbatarwa", "asusun", "ka", "na", "tsaro"},
-        "Yoruba": {"koodu", "ifidii", "akanti", "re", "fun", "aabo"},
-        "Igbo": {"koodu", "nkwenye", "akaunti", "gi", "maka", "nchedo"},
-        "Zulu": {"ikhodi", "yokuqinisekisa", "i-akhawunti", "yakho", "eyokuvikela"},
-        "English": {"your", "is", "code", "confirmation", "verification", "login", "account", "security", "otp", "pin"},
+    cleaned = re.sub(r"<#>", " ", s)
+    cleaned = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", cleaned)
+    cleaned = re.sub(r"\b[A-Za-z0-9+/=]{10,}\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d{3,8}\b", " ", cleaned)
+
+    raw_lower = cleaned.lower()
+    ascii_lower = _strip_accents(raw_lower)
+
+    raw_tokens = set(re.findall(r"[a-zà-öø-ÿā-žḁ-ỹ]+", raw_lower))
+    ascii_tokens = set(re.findall(r"[a-z]+", ascii_lower))
+    all_tokens = raw_tokens | ascii_tokens
+
+    if re.search(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", raw_lower):
+        return "Vietnamese"
+    if re.search(r"[ğışçöü]", raw_lower) and (ascii_tokens & {"dogrulama", "kodu", "hesap", "guvenlik", "icin", "onay", "sifreniz", "kodunuz"}):
+        return "Turkish"
+    if "ß" in raw_lower or re.search(r"\b(bestätigungscode|sicherheitscode|dein|für|konto)\b", raw_lower):
+        return "German"
+    if re.search(r"[ąćęłńóśźż]", raw_lower) and (ascii_tokens & {"twoj", "kod", "potwierdzenia", "weryfikacyjny", "konto", "bezpieczenstwo"}):
+        return "Polish"
+    if re.search(r"[ășț]", raw_lower) and (ascii_tokens & {"codul", "tau", "confirmare", "verificare", "cont", "securitate"}):
+        return "Romanian"
+    if re.search(r"[čďěňřšťůž]", raw_lower) and (ascii_tokens & {"vas", "overovaci", "potvrzovaci", "kod", "ucet"}):
+        return "Czech"
+    if re.search(r"[őű]", raw_lower) and (ascii_tokens & {"ellenorzo", "megerosito", "kod", "fiok", "az"}):
+        return "Hungarian"
+
+    lang_profiles = {
+        "English": (
+            {"your", "verification", "confirmation", "security", "login", "account", "otp", "pin", "share", "anyone", "expires"},
+            {"is", "code", "the", "for", "to", "do", "not"},
+        ),
+        "French": (
+            {"votre", "confirmation", "verification", "compte", "connexion", "securite", "utilisez", "partagez", "personne"},
+            {"code", "est", "de", "mot", "passe", "pour", "le", "la", "ne"},
+        ),
+        "Spanish": (
+            {"tu", "codigo", "confirmacion", "verificacion", "cuenta", "seguridad", "acceso", "compartas", "nadie"},
+            {"de", "es", "para", "el", "la", "no", "con"},
+        ),
+        "Portuguese": (
+            {"seu", "codigo", "confirmacao", "verificacao", "conta", "seguranca", "acesso", "compartilhe", "ninguem"},
+            {"de", "e", "para", "o", "a", "nao", "com"},
+        ),
+        "Indonesian": (
+            {"kode", "verifikasi", "konfirmasi", "akun", "anda", "keamanan", "masuk", "adalah", "jangan", "bagikan"},
+            {"untuk", "ini", "ke", "dengan"},
+        ),
+        "Malay": (
+            {"kod", "pengesahan", "verifikasi", "akaun", "anda", "keselamatan", "log", "jangan", "kongsi"},
+            {"untuk", "ini", "ke", "adalah"},
+        ),
+        "Vietnamese": (
+            {"ma", "xac", "minh", "thuc", "tai", "khoan", "cua", "ban", "bao", "mat", "khong", "chia", "se"},
+            {"la", "cho", "de", "dang", "nhap"},
+        ),
+        "Turkish": (
+            {"dogrulama", "kodu", "kodunuz", "hesap", "hesabiniz", "guvenlik", "onay", "sifreniz", "kimseyle", "paylasmayin"},
+            {"icin", "bu", "giris"},
+        ),
+        "German": (
+            {"dein", "ihr", "bestatigungscode", "verifizierungscode", "sicherheitscode", "konto", "sicherheit", "anmeldung", "teilen"},
+            {"code", "fur", "ist", "und", "nicht"},
+        ),
+        "Italian": (
+            {"tuo", "codice", "conferma", "verifica", "sicurezza", "accesso", "condividere", "nessuno"},
+            {"il", "di", "account", "per", "e", "non"},
+        ),
+        "Dutch": (
+            {"jouw", "uw", "bevestigingscode", "verificatiecode", "beveiligingscode", "veiligheid", "inloggen", "deel"},
+            {"je", "code", "account", "voor", "is", "niet"},
+        ),
+        "Polish": (
+            {"twoj", "potwierdzenia", "weryfikacyjny", "bezpieczenstwo", "logowania", "udostepniaj", "nikomu"},
+            {"kod", "konto", "do", "jest", "nie"},
+        ),
+        "Romanian": (
+            {"codul", "tau", "confirmare", "verificare", "cont", "securitate", "autentificare", "distribui"},
+            {"de", "este", "pentru", "nu"},
+        ),
+        "Czech": (
+            {"vas", "overovaci", "potvrzovaci", "ucet", "zabezpeceni", "prihlaseni", "nesdilejte"},
+            {"kod", "pro", "je"},
+        ),
+        "Slovak": (
+            {"vas", "overovaci", "potvrdzovaci", "ucet", "zabezpecenie", "prihlasenie", "nezdielajte"},
+            {"kod", "pre", "je"},
+        ),
+        "Hungarian": (
+            {"ellenorzo", "megerosito", "biztonsagi", "fiok", "bejelentkezes", "ossza"},
+            {"kod", "kodja", "az", "a", "ne"},
+        ),
+        "Swedish": (
+            {"din", "ditt", "verifieringskod", "bekraftelsekod", "sakerhetskod", "konto", "inloggning", "dela"},
+            {"kod", "ar", "for", "inte"},
+        ),
+        "Norwegian": (
+            {"din", "ditt", "bekreftelseskode", "verifiseringskode", "sikkerhetskode", "konto", "innlogging", "del"},
+            {"kode", "er", "for", "ikke"},
+        ),
+        "Danish": (
+            {"din", "dit", "bekraeftelseskode", "verifikationskode", "sikkerhedskode", "konto", "log", "del"},
+            {"kode", "er", "til", "ikke"},
+        ),
+        "Finnish": (
+            {"vahvistuskoodisi", "vahvistuskoodi", "turvakoodi", "tilisi", "kirjautuminen", "jaa"},
+            {"on", "koodi", "ja", "ala"},
+        ),
+        "Croatian": (
+            {"vas", "potvrdni", "verifikacijski", "sigurnosni", "racun", "prijavu", "dijelite"},
+            {"kod", "za", "je", "ne"},
+        ),
+        "Albanian": (
+            {"kodi", "juaj", "konfirmimit", "verifikimit", "sigurise", "llogarine", "ndani"},
+            {"eshte", "per", "mos"},
+        ),
+        "Swahili": (
+            {"msimbo", "uthibitisho", "akaunti", "yako", "usalama", "kuingia", "usishiriki"},
+            {"ni", "wa", "kwa", "na"},
+        ),
+        "Somali": (
+            {"koodhka", "xaqiijinta", "akoontaada", "amniga", "galitaanka", "la", "wadaagin"},
+            {"waa", "ka", "ee", "ha"},
+        ),
+        "Hausa": (
+            {"lambar", "tabbatarwa", "asusun", "tsaro", "shiga", "raba"},
+            {"ka", "na", "ta", "kada"},
+        ),
+        "Yoruba": (
+            {"koodu", "ifidii", "akanti", "aabo", "iwowole", "pin"},
+            {"re", "fun", "ni", "ma"},
+        ),
+        "Igbo": (
+            {"koodu", "nkwenye", "akaunti", "nchedo", "nbanye", "ekekorita"},
+            {"gi", "maka", "bu", "na"},
+        ),
+        "Zulu": (
+            {"ikhodi", "yokuqinisekisa", "eyokuvikela", "yakho", "ungabelani"},
+            {"yi", "nge", "kwe"},
+        ),
+        "Tagalog": (
+            {"iyong", "beripikasyon", "kumpirmasyon", "seguridad", "ibahagi", "kaninuman"},
+            {"ang", "code", "account", "para", "sa", "huwag"},
+        ),
+        "Uzbek": (
+            {"tasdiqlash", "kodi", "kodingiz", "hisob", "xavfsizlik", "kirish", "ulashmang"},
+            {"uchun", "bu"},
+        ),
+        "Azerbaijani": (
+            {"tesdiqleme", "kodu", "kodunuz", "hesab", "tehlukesizlik", "giris", "paylasmayin"},
+            {"ucun", "bu"},
+        ),
     }
 
     best_lang = "English"
     best_score = 0
-    for lang, kw_set in lang_keywords.items():
-        score = len(tokens & kw_set)
+    for lang, (distinct_set, common_set) in lang_profiles.items():
+        score = (len(all_tokens & distinct_set) * 3) + len(all_tokens & common_set)
         if score > best_score:
             best_score = score
             best_lang = lang
 
     return best_lang
+
+
 def extract_code(message_text: str) -> str:
-    match = re.search(r"\b\d{4,8}\b", message_text or "")
-    return match.group(0) if match else "No code found"
+    s = (message_text or "")
+    if not s.strip():
+        return "No code found"
+    scrubbed = re.sub(r"<#>", " ", s)
+    scrubbed = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", scrubbed)
+    scrubbed = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9_])", " ", scrubbed)
+
+    for m in re.finditer(r"(?<!\d)(\d{2,4})[\s\-–—]+(\d{2,4})(?!\d)", scrubbed):
+        part1, part2 = m.group(1), m.group(2)
+        joined = f"{part1}{part2}"
+        start_idx = m.start()
+        end_idx = m.end()
+        if start_idx > 0 and scrubbed[start_idx - 1] in "-:/":
+            continue
+        if end_idx < len(scrubbed) and scrubbed[end_idx] in "-:/":
+            continue
+        if 4 <= len(joined) <= 8:
+            return joined
+
+    match = re.search(r"(?<!\d)\d{4,8}(?!\d)", scrubbed)
+    if match:
+        return match.group(0)
+
+    return "No code found"
 
 
 # --- ZebraSMS API Client ---
@@ -1217,6 +1507,8 @@ class ZebraSMSClient:
 # --- MK Network API v3 Client ---
 
 class MKNetworkClient:
+    """Client for MK Network API v3 (https://v1mknetwork.com/api/v3/public)."""
+
     def __init__(self, api_key: str):
         self.base_url = MKNETWORK_BASE_URL.rstrip("/")
         self.headers = {
@@ -1229,99 +1521,119 @@ class MKNetworkClient:
             limits=httpx.Limits(max_keepalive_connections=50, max_connections=200),
         )
 
-    async def get_access_list(self, limit: int = 200, offset: int = 0) -> dict:
-        for endpoint in ("/access_list", "/radar"):
-            try:
-                response = await self.client.get(
-                    f"{self.base_url}{endpoint}",
-                    headers=self.headers,
-                    params={"limit": limit, "offset": offset},
-                )
-                if response.status_code == 404 and endpoint == "/access_list":
-                    logging.info(f"[mknetwork {endpoint}] HTTP 404, trying fallback endpoint...")
-                    continue
-                if response.status_code != 200:
-                    logging.warning(f"[mknetwork {endpoint}] HTTP {response.status_code}: {response.text[:200]}")
-                    if endpoint == "/access_list":
-                        continue
-                    return {"meta": {"code": response.status_code, "status": "error"}}
-                data = response.json()
-                if isinstance(data, dict):
-                    meta = data.get("meta")
-                    if not isinstance(meta, dict):
-                        meta = {}
-                    raw_code = meta.get("code", data.get("code"))
-                    status_str = str(meta.get("status") or data.get("status") or "").lower()
-                    if raw_code is None:
-                        if status_str in ("success", "ok", "") and ("data" in data or "rows" in data or "items" in data or "ranges" in data):
-                            meta["code"] = 200
-                    data["meta"] = meta
-                    return data
-                if isinstance(data, list):
-                    return {"meta": {"code": 200, "status": "success"}, "data": data}
-                return {"meta": {"code": -500, "status": "error"}}
-            except Exception as e:
-                logging.error(f"[mknetwork {endpoint}] Request error: {e}")
-                if endpoint == "/access_list":
-                    continue
-                return {"meta": {"code": -500, "status": "error", "error": str(e)}}
-        return {"meta": {"code": -500, "status": "error"}}
+    async def whoami(self) -> dict:
+        """GET /whoami — Check key, account details, rate limit, and activity."""
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/whoami",
+                headers=self.headers,
+            )
+            if response.status_code != 200:
+                logging.warning(f"[mknetwork v3 whoami] HTTP {response.status_code}: {response.text[:200]}")
+                return {"meta": {"code": response.status_code, "status": "error"}}
+            return response.json()
+        except Exception as e:
+            logging.error(f"[mknetwork v3 whoami] Request error: {e}")
+            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
+
+    async def get_access_list(
+        self,
+        limit: int = 500,
+        offset: int = 0,
+        country: str = None,
+        operator: str = None,
+        q: str = None,
+        health: str = None,
+    ) -> dict:
+        """GET /access_list — Available countries / operators / ranges (limit <= 500)."""
+        params: dict = {"limit": min(limit, 500), "offset": offset}
+        if country:
+            params["country"] = country
+        if operator:
+            params["operator"] = operator
+        if q:
+            params["q"] = q
+        if health:
+            params["health"] = health
+
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/access_list",
+                headers=self.headers,
+                params=params,
+            )
+            if response.status_code != 200:
+                logging.warning(f"[mknetwork v3 access_list] HTTP {response.status_code}: {response.text[:200]}")
+                return {"meta": {"code": response.status_code, "status": "error"}}
+            data = response.json()
+            if isinstance(data, dict):
+                meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                raw_code = meta.get("code", data.get("code"))
+                status_str = str(meta.get("status") or data.get("status") or "").lower()
+                if raw_code is None and status_str in ("success", "ok", "") and (
+                    "data" in data or "rows" in data or "items" in data or "ranges" in data
+                ):
+                    meta["code"] = 200
+                data["meta"] = meta
+                return data
+            if isinstance(data, list):
+                return {"meta": {"code": 200, "status": "success"}, "data": data}
+            return {"meta": {"code": -500, "status": "error"}}
+        except Exception as e:
+            logging.error(f"[mknetwork v3 access_list] Request error: {e}")
+            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
 
     async def get_number(self, range_val: str) -> dict:
+        """POST /getnum/number — Reserve a number for 15 min with body {"range": "23276345XXX"}."""
         clean_range = (range_val or "").strip()
         payload = {"range": clean_range}
-        last_err = ""
-        for endpoint in ("/getnum/number", "/getnum"):
-            try:
-                response = await self.client.post(
-                    f"{self.base_url}{endpoint}",
-                    headers=self.headers,
-                    json=payload,
-                )
-                print(f"MKNetwork {endpoint} Response [{response.status_code}]: {response.text}")
-                if response.status_code == 404 and endpoint == "/getnum/number":
-                    continue
-                if response.status_code != 200:
-                    last_err = f"HTTP {response.status_code}"
-                    if endpoint == "/getnum/number":
-                        continue
-                    return {"meta": {"code": response.status_code, "status": "error", "error": last_err}}
-                data = response.json()
-                if isinstance(data, dict):
-                    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
-                    raw_code = meta.get("code", data.get("code"))
-                    status_str = str(meta.get("status") or data.get("status") or "").lower()
-                    if raw_code is None and (status_str in ("success", "ok", "") or data.get("success") is True):
-                        if "data" in data or "number" in data or "full_number" in data or "rows" in data:
-                            meta["code"] = 200
-                    data["meta"] = meta
-                return data
-            except Exception as e:
-                last_err = str(e)
-                print(f"MKNetwork {endpoint} Exception: {e}")
-                if endpoint == "/getnum/number":
-                    continue
-                return {"meta": {"code": -500, "status": "error", "error": last_err}}
-        return {"meta": {"code": -500, "status": "error", "error": last_err}}
+        try:
+            response = await self.client.post(
+                f"{self.base_url}/getnum/number",
+                headers=self.headers,
+                json=payload,
+            )
+            print(f"MKNetwork v3 /getnum/number Response [{response.status_code}]: {response.text}")
+            if response.status_code != 200:
+                return {
+                    "meta": {"code": response.status_code, "status": "error"},
+                    "message": response.text[:200],
+                }
+            data = response.json()
+            if isinstance(data, dict):
+                meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+                raw_code = meta.get("code", data.get("code"))
+                status_str = str(meta.get("status") or data.get("status") or "").lower()
+                if raw_code is None and (status_str in ("success", "ok", "") or data.get("success") is True):
+                    if "data" in data or "number" in data or "full_number" in data:
+                        meta["code"] = 200
+                data["meta"] = meta
+            return data
+        except Exception as e:
+            print(f"MKNetwork v3 /getnum/number Exception: {e}")
+            return {"meta": {"code": -500, "status": "error", "error": str(e)}}
 
     async def check_status(self, request_ids: list[int]) -> dict:
+        """POST /check/status — Poll status + SMS of pending numbers (batch 1-100 IDs)."""
         if not request_ids:
             return {"meta": {"code": 200, "status": "success"}, "data": {"results": []}}
         try:
-            payload = {"request_ids": request_ids[:100]}
+            payload = {"request_ids": [int(rid) for rid in request_ids[:100]]}
             response = await self.client.post(
                 f"{self.base_url}/check/status",
                 headers=self.headers,
                 json=payload,
             )
             if response.status_code != 200:
-                logging.warning(f"[mknetwork check/status] HTTP {response.status_code}: {response.text[:200]}")
+                logging.warning(f"[mknetwork v3 check/status] HTTP {response.status_code}: {response.text[:200]}")
                 return {"meta": {"code": response.status_code, "status": "error"}}
             return response.json()
         except Exception as e:
-            logging.error(f"[mknetwork check/status] Request error: {e}")
+            logging.error(f"[mknetwork v3 check/status] Request error: {e}")
             return {"meta": {"code": -500, "status": "error", "error": str(e)}}
 
+
+# --- Zenex API Client ---
 
 class ZenexClient:
     def __init__(self, api_key: str):
@@ -1385,33 +1697,81 @@ class ZenexClient:
             logging.error(f"[zenex numsuccess/info] Request error: {e}")
             return {"meta": {"code": -500, "status": "error", "error": str(e)}}
 
-    async def get_global_broadcast(self) -> dict:
+
+# --- SL Virtual Number API Client ---
+
+class SLVirtualNumberClient:
+    def __init__(self, api_key: str):
+        self.base_url = SLV_BASE_URL.rstrip("/")
+        self.headers = {
+            "X-API-KEY": api_key,
+            "Content-Type": "application/json",
+        }
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=6.0,
+            limits=httpx.Limits(max_keepalive_connections=50, max_connections=200),
+        )
+
+    async def get_number(
+        self,
+        range_val: str,
+        service: str = "WhatsApp",
+        tag: str = None,
+        country_code: str = None,
+    ) -> dict:
+        try:
+            payload: dict = {"rangePrefix": range_val, "service": service}
+            if tag:
+                payload["tag"] = tag
+            if country_code:
+                payload["countryCode"] = country_code
+
+            response = await self.client.post(
+                f"{self.base_url}/api/v1/developer/rent",
+                headers=self.headers,
+                json=payload,
+            )
+            print(f"SLVirtual rent Response [{response.status_code}]: {response.text}")
+            if response.status_code != 200:
+                return {"status": "error", "message": f"HTTP {response.status_code}"}
+            return response.json()
+        except Exception as e:
+            print(f"SLVirtual rent Exception: {e}")
+            return {"status": "error", "message": str(e)}
+
+    async def check_status(self, rental_id: str) -> dict:
         try:
             response = await self.client.get(
-                f"{self.web_base_url}/api/v1/global-broadcast",
+                f"{self.base_url}/api/v1/developer/check-otp/{rental_id}",
                 headers=self.headers,
             )
             if response.status_code != 200:
-                return {"success": False}
+                return {"status": "error", "message": f"HTTP {response.status_code}"}
             return response.json()
         except Exception as e:
-            logging.debug(f"[zenex global-broadcast] Request error: {e}")
-            return {"success": False}
+            return {"status": "error", "message": str(e)}
+
+    async def get_balance(self) -> dict:
+        try:
+            response = await self.client.get(
+                f"{self.base_url}/api/v1/developer/balance",
+                headers=self.headers,
+            )
+            if response.status_code != 200:
+                return {"status": "error", "message": f"HTTP {response.status_code}"}
+            return response.json()
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
 
 
 zebrasms_client = ZebraSMSClient(ZEBRASMS_API_KEY) if ZEBRASMS_API_KEY else None
 mknetwork_client = MKNetworkClient(MKNETWORK_API_KEY) if MKNETWORK_API_KEY else None
 zenex_client = ZenexClient(ZENEX_API_KEY) if ZENEX_API_KEY else None
+slv_client = SLVirtualNumberClient(SLV_API_KEY) if SLV_API_KEY else None
 
 
 def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
-    """
-    When multiple providers offer the exact same sender ID [Service] (for example,
-    ZebraSMS and MK Network both have 'Facebook'), keeps the first occurrence as
-    'Facebook', the second distinct provider as 'Facebook [1]', the third as
-    'Facebook [2]', and so on, while keeping the same provider's ranges under the
-    same label.
-    """
     provider_label_map: dict[tuple[str, str], str] = {}
     base_provider_counts: dict[str, int] = {}
 
@@ -1437,14 +1797,6 @@ def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
 
 
 async def _build_live_and_managed_ranges() -> list:
-    """
-    Combines saved DB/fallback ranges with live ranges from ZebraSMS and MK Network v3:
-    - Keeps both DB managed ranges and live auto-ranges without DB ranges starving live slots.
-    - Retains last known live rows if a single API poll fails or returns empty.
-    - Keeps exact sender casing (does not combine 'FACEBOOK' and 'Facebook').
-    - Ignores duplicate ranges for the same sender ID.
-    - Caps live auto-ranges at 10 per sender ID while keeping saved DB ranges visible.
-    """
     per_sender_ranges = {}
     per_sender_seen = {}
 
@@ -1456,9 +1808,11 @@ async def _build_live_and_managed_ranges() -> list:
         provider: str,
         from_db: bool,
         enforce_cap: bool = True,
+        tag: str = "",
     ) -> bool:
         srv_clean = (srv or "").strip()
         rng_clean = (rng or "").strip()
+        tag_clean = (tag or "").strip()
         if not srv_clean or not rng_clean:
             return False
         if not from_db and not is_allowed_social_sender(srv_clean):
@@ -1467,7 +1821,8 @@ async def _build_live_and_managed_ranges() -> list:
         per_sender_ranges.setdefault(srv_clean, [])
         per_sender_seen.setdefault(srv_clean, set())
 
-        if rng_clean in per_sender_seen[srv_clean]:
+        dedupe_tuple = (rng_clean, tag_clean, provider or "zebrasms")
+        if dedupe_tuple in per_sender_seen[srv_clean]:
             return False
 
         if enforce_cap:
@@ -1476,18 +1831,19 @@ async def _build_live_and_managed_ranges() -> list:
                 return False
 
         c_name, detected_flag = auto_detect_country_and_flag(country, rng_clean)
-        per_sender_seen[srv_clean].add(rng_clean)
+        per_sender_seen[srv_clean].add(dedupe_tuple)
         per_sender_ranges[srv_clean].append({
             "service": srv_clean,
             "country": c_name,
             "flag": flag if flag and flag != "🌐" else detected_flag,
             "range": rng_clean,
+            "tag": tag_clean,
             "provider": provider or "zebrasms",
             "from_db": from_db,
         })
         return True
 
-    # 1. Saved DB / fallback ranges
+    # 1. Saved DB / fallback ranges (includes managed_ranges_zebra + SL Virtual managed_ranges)
     managed_rows = await asyncio.to_thread(db_get_all_managed_ranges)
     for r in managed_rows:
         add_range_entry(
@@ -1498,9 +1854,10 @@ async def _build_live_and_managed_ranges() -> list:
             provider=r.get("provider", "zebrasms"),
             from_db=True,
             enforce_cap=False,
+            tag=r.get("tag", ""),
         )
 
-    # 2. Fetch live ranges from ZebraSMS (/publicapi/liveaccess)
+    # 2. Fetch live ranges from ZebraSMS
     zebra_live_rows = list(_liveaccess_cache.get("zebra_live_rows") or [])
     if zebrasms_client:
         res = await zebrasms_client.get_live_access()
@@ -1531,10 +1888,10 @@ async def _build_live_and_managed_ranges() -> list:
             ):
                 live_added += 1
 
-    # 3. Fetch live ranges from MK Network (/access_list or /radar)
+    # 3. Fetch live ranges from MK Network v3 (GET /access_list)
     mk_items = list(_liveaccess_cache.get("mk_access_items") or [])
     if mknetwork_client:
-        mk_res = await mknetwork_client.get_access_list(limit=200, offset=0)
+        mk_res = await mknetwork_client.get_access_list(limit=500, offset=0)
         mk_code = mk_res.get("meta", {}).get("code") if isinstance(mk_res, dict) else None
         if isinstance(mk_res, dict) and mk_code in (200, 0):
             raw_data = mk_res.get("data") if "data" in mk_res else mk_res
@@ -1550,7 +1907,6 @@ async def _build_live_and_managed_ranges() -> list:
                     or []
                 )
                 if isinstance(fetched_mk, dict):
-                    # Handle dict keyed by sender/service or range
                     expanded_from_dict = []
                     for k, v in fetched_mk.items():
                         if isinstance(v, list):
@@ -1567,11 +1923,8 @@ async def _build_live_and_managed_ranges() -> list:
             if fetched_mk:
                 mk_items = fetched_mk
                 _liveaccess_cache["mk_access_items"] = fetched_mk
-                logging.info(f"[mknetwork access_list] Fetched {len(fetched_mk)} raw entries.")
-            else:
-                logging.warning(f"[mknetwork access_list] Empty items returned; meta={mk_res.get('meta')}, keys={list(raw_data.keys()) if isinstance(raw_data, dict) else type(raw_data).__name__}")
-        else:
-            logging.warning(f"[mknetwork access_list] API error/rate-limit (code={mk_code}); preserving previous MK live ranges.")
+        elif mk_items:
+            logging.warning("[mknetwork v3 access_list] API error/rate-limit; preserving previous MK live ranges.")
 
     def _extract_mk_range_and_country(rng_obj, fallback_country: str) -> tuple[str, str]:
         if isinstance(rng_obj, dict):
@@ -1627,7 +1980,7 @@ async def _build_live_and_managed_ranges() -> list:
                 ):
                     live_added += 1
 
-    # 4. Fetch live active ranges from Zenex Core API v4.0 (/v1/active-ranges)
+    # 4. Fetch live active ranges from Zenex
     zenex_items = list(_liveaccess_cache.get("zenex_active_ranges") or [])
     if zenex_client:
         zx_res = await zenex_client.get_active_ranges()
@@ -1642,8 +1995,6 @@ async def _build_live_and_managed_ranges() -> list:
             if fetched_zx:
                 zenex_items = fetched_zx
                 _liveaccess_cache["zenex_active_ranges"] = fetched_zx
-            elif zenex_items:
-                logging.warning("[zenex active-ranges] Empty ranges returned; preserving previous Zenex live ranges.")
         elif zenex_items:
             logging.warning("[zenex active-ranges] API error/rate-limit; preserving previous Zenex live ranges.")
 
@@ -1684,7 +2035,6 @@ async def _build_live_and_managed_ranges() -> list:
 
 
 async def get_live_and_managed_ranges(force_refresh: bool = False) -> list:
-    """Returns cached live + managed ranges, refreshing when stale or using stale cache on transient errors."""
     now = time.monotonic()
     if (
         not force_refresh
@@ -1712,7 +2062,6 @@ async def get_live_and_managed_ranges(force_refresh: bool = False) -> list:
 
 
 async def liveaccess_auto_refresh_loop():
-    """Periodically refreshes auto-ranging cache in the background."""
     while True:
         try:
             await get_live_and_managed_ranges(force_refresh=True)
@@ -1765,10 +2114,6 @@ def _format_html_table_fallback(
     detail_line: str,
     language_line: str = "",
 ) -> str:
-    """
-    Renders a clean, escape-safe HTML message with a monospace table block
-    that never breaks on special characters or unclosed Markdown markers.
-    """
     safe_header = html.escape(header_title or "")
     safe_detail = html.escape(detail_line or "")
     col1_w = max((len((label or "").strip()) for _, label, _ in rows_spec), default=7)
@@ -1802,10 +2147,6 @@ def _build_send_rich_message_payload(
     reply_markup: InlineKeyboardMarkup | None = None,
     language_line: str = "",
 ) -> dict:
-    """
-    Builds a Telegram Bot API 10.1+ sendRichMessage payload using Markdown table syntax
-    with optional custom emoji IDs via CUSTOM_EMOJI_MAP.
-    """
     custom_map_raw = os.getenv("CUSTOM_EMOJI_MAP", "").strip()
     custom_emoji_map: dict[str, str] = {}
     if custom_map_raw:
@@ -1884,10 +2225,6 @@ async def _send_native_table_or_fallback(
     reply_markup=None,
     language_line: str = "",
 ) -> bool:
-    """
-    Attempts Bot API 10.1+ sendRichMessage for native Telegram table rendering;
-    automatically falls back to clean HTML formatting if sendRichMessage is unsupported.
-    """
     html_fallback = _format_html_table_fallback(
         header_title=header_title,
         rows_spec=rows_spec,
@@ -1939,7 +2276,6 @@ async def _safe_send_broadcast_message(
     reply_markup=None,
     parse_mode: str = "Markdown",
 ) -> bool:
-    """Sends a broadcast message safely while respecting Telegram rate limits and blocked users."""
     for attempt in range(2):
         try:
             await bot.send_message(
@@ -1971,11 +2307,6 @@ async def maybe_broadcast_db_range_country_alert(
     otp_code: str,
     msg_text: str,
 ):
-    """
-    When an OTP matches a DB-saved range and no alert has been sent for that country
-    in the last 30 minutes (or it is a new country), broadcasts to all subscribers,
-    CHANNEL_CHAT_ID, and tracked groups.
-    """
     db_ranges = await asyncio.to_thread(db_get_all_managed_ranges)
     matched_db_range = find_matching_db_range(target_number, db_ranges)
     if not matched_db_range:
@@ -2004,6 +2335,7 @@ async def maybe_broadcast_db_range_country_alert(
     masked_num = mask_phone_number(target_number)
     db_range_val = (matched_db_range.get("range") or "").strip()
     db_provider = (matched_db_range.get("provider") or "zebrasms").strip()
+    db_tag_val = (matched_db_range.get("tag") or "").strip()
     sender_label = (sender or "OTP").strip()
     country_label = (resolved_country or "Unknown").strip()
     flag_label = (resolved_flag or "🌐").strip()
@@ -2024,11 +2356,12 @@ async def maybe_broadcast_db_range_country_alert(
         f"```text\n{alert_table_block}\n```\n"
         f"✅ `{alert_detail_line}`"
     )
+    cb_data = f"prov_{db_provider}_{db_range_val}_{db_tag_val}" if db_provider == "slvirtual" else f"prov_{db_provider}_{db_range_val}"
     alert_keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
                 f"📱 Get Number ({db_range_val})",
-                callback_data=f"prov_{db_provider}_{db_range_val}", style=random_btn_style())
+                callback_data=cb_data, style=random_btn_style())
         ]
     ])
 
@@ -2138,6 +2471,7 @@ async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     )
 
+
 async def forward_otp_to_groups(
     app,
     target_number: str,
@@ -2147,7 +2481,6 @@ async def forward_otp_to_groups(
     otp_code: str,
     msg_text: str,
 ):
-    """Forwards received OTPs to tracked/configured groups in a clean table-like monospace layout matching the screenshot."""
     group_chats: list[int] = []
     seen_groups: set[int] = set()
 
@@ -2166,7 +2499,6 @@ async def forward_otp_to_groups(
     code_label = str(otp_code or "").strip()
     sms_body = (msg_text or "").strip()
 
-    # Align labels & values in a monospace table block so it renders cleanly on mobile Telegram
     col1_w = 8
     table_lines = [
         f"» {'NUMBER':<{col1_w}} | {masked_num}",
@@ -2229,7 +2561,6 @@ async def _broadcast_otp_fanout(
     sender: str,
     msg_text: str,
 ):
-    """Handles channel post, group forwarding, and country broadcast after the user DM is sent."""
     if CHANNEL_CHAT_ID:
         masked_num = mask_phone_number(target_number)
         sender_label = (sender or "OTP").strip()
@@ -2297,7 +2628,6 @@ async def _broadcast_otp_fanout(
 
 # --- Non-Blocking Dispatch Consumer Queue ---
 async def dispatch_consumer_loop(app):
-    """Permanently drains the queue, prioritizing the user DM before channel and group broadcasts."""
     while True:
         try:
             item = await otp_dispatch_queue.get()
@@ -2320,7 +2650,6 @@ async def dispatch_consumer_loop(app):
                 [InlineKeyboardButton(f"{otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())]
             ])
 
-            # 1. Send direct message to the user first so they receive the OTP immediately
             try:
                 await app.bot.send_message(
                     chat_id=user_chat_id,
@@ -2331,8 +2660,6 @@ async def dispatch_consumer_loop(app):
             except Exception as e:
                 logging.error(f"Error sending DM: {e}")
 
-            # 2. Run channel post, group forwarding, and country alert in the background
-            #    so the queue immediately drains the next user's DM without waiting
             asyncio.create_task(
                 _broadcast_otp_fanout(
                     app=app,
@@ -2352,13 +2679,11 @@ async def dispatch_consumer_loop(app):
 
 
 async def dispatch_otp(app, allocation_info, target_number, otp_code, sender, msg_text):
-    """Pushes OTP details into the non-blocking queue instantly."""
     await otp_dispatch_queue.put((allocation_info, target_number, otp_code, sender, msg_text))
 
 
-# --- Global Checker Loops polling ZebraSMS and MK Network v3 ---
+# --- Global Checker Loops polling ZebraSMS, MK Network v3, Zenex & SL Virtual ---
 async def global_zebrasms_poller(app):
-    """Polls ZebraSMS /publicapi/getupdate endpoint and dispatches messages to matching active allocations."""
     while True:
         try:
             if zebrasms_client and active_allocations:
@@ -2385,7 +2710,7 @@ async def global_zebrasms_poller(app):
 
 
 async def global_mknetwork_poller(app):
-    """Polls MK Network v3 /check/status in batches for active MK allocations and deduplicates by sms_id."""
+    """Polls MK Network v3 POST /check/status every 3.5s until expiry to catch single & multiple SMS."""
     while True:
         try:
             if mknetwork_client and active_allocations:
@@ -2428,12 +2753,12 @@ async def global_mknetwork_poller(app):
                                             seen_mk_sms_ids.add(sms_id)
                                         m_text = m.get("full_sms") or m.get("message") or ""
                                         m_otp = str(m.get("otp_code") or extract_code(m_text))
-                                        m_sender = str(m.get("sender") or info.get("service") or "MKNETWORK")
+                                        m_sender = str(m.get("sender") or item.get("operator") or info.get("service") or "MKNETWORK")
                                         await dispatch_otp(app, info, target_num, m_otp, m_sender, m_text)
                                 elif status in ("success", "multiple"):
                                     full_sms = item.get("full_sms") or ""
                                     otp_val = str(item.get("otp_code") or extract_code(full_sms))
-                                    sender_val = str(item.get("sender") or info.get("service") or "MKNETWORK")
+                                    sender_val = str(item.get("sender") or item.get("operator") or info.get("service") or "MKNETWORK")
                                     dedupe_key = f"{req_id}_{otp_val}_{full_sms}"
                                     if dedupe_key not in seen_mk_sms_ids:
                                         if len(seen_mk_sms_ids) > MAX_SEEN_SIZE:
@@ -2441,13 +2766,12 @@ async def global_mknetwork_poller(app):
                                         seen_mk_sms_ids.add(dedupe_key)
                                         await dispatch_otp(app, info, target_num, otp_val, sender_val, full_sms)
         except Exception as e:
-            logging.error(f"Error in MKNetwork global poller: {e}")
+            logging.error(f"Error in MKNetwork v3 global poller: {e}")
 
         await asyncio.sleep(3.5)
 
 
 async def global_zenex_poller(app):
-    """Polls Zenex Core API v4.0 /v1/numsuccess/info and dispatches OTP payloads to active Zenex allocations."""
     while True:
         try:
             if zenex_client and active_allocations:
@@ -2494,6 +2818,42 @@ async def global_zenex_poller(app):
             logging.error(f"Error in Zenex global poller: {e}")
 
         await asyncio.sleep(3.5)
+
+
+async def global_slv_poller(app):
+    """Polls SL Virtual Number /api/v1/developer/check-otp/:rentalId for active slvirtual allocations."""
+    while True:
+        try:
+            if slv_client and active_allocations:
+                slv_entries = [
+                    (alloc_key, info)
+                    for alloc_key, info in list(active_allocations.items())
+                    if info.get("provider") == "slvirtual" and info.get("rental_id")
+                ]
+                for alloc_key, info in slv_entries:
+                    rental_id = str(info["rental_id"])
+                    try:
+                        res = await slv_client.check_status(rental_id)
+                        if isinstance(res, dict) and res.get("status") == "success":
+                            data_row = res.get("data") or {}
+                            st = str(data_row.get("status") or "").upper()
+                            if st in ("CANCELLED", "EXPIRED"):
+                                active_allocations.pop(alloc_key, None)
+                                continue
+                            if st == "RECEIVED":
+                                target_num = data_row.get("phoneNumber") or info.get("number") or ""
+                                msg_text = data_row.get("fullSms") or ""
+                                otp_val = str(data_row.get("otpCode") or extract_code(msg_text))
+                                sender_val = str(data_row.get("service") or info.get("service") or "SLVIRTUAL")
+                                await dispatch_otp(app, info, target_num, otp_val, sender_val, msg_text)
+                                active_allocations.pop(alloc_key, None)
+                    except Exception as e:
+                        logging.error(f"Error polling SL Virtual rental {rental_id}: {e}")
+                    await asyncio.sleep(0.4)
+        except Exception as e:
+            logging.error(f"Error in SL Virtual global poller: {e}")
+
+        await asyncio.sleep(3.0)
 
 
 async def fake_sms_generator_loop(app):
@@ -2598,19 +2958,21 @@ def random_btn_style() -> str:
 def get_main_keyboard():
     keyboard = [
         [
-            KeyboardButton("📱 Get Number 🟢"),
-            KeyboardButton("⚡ Active Engine ⚡"),
+            KeyboardButton("📱 Get Number", style=random_btn_style()),
+            KeyboardButton("⚡ Active Engine ⚡", style=random_btn_style()),
         ],
         [
-            KeyboardButton("🌐 Live Feed 🔵"),
-            KeyboardButton("🎁 Referrals 🟡"),
+            KeyboardButton("🌐 Live Feed", style=random_btn_style()),
+            KeyboardButton("🎁 Referrals", style=random_btn_style()),
         ],
         [
-            KeyboardButton("🔐 2FA Online 🟣"),
-            KeyboardButton("🎧 Support Hub 🔴"),
+            KeyboardButton("🔐 2FA Online", style=random_btn_style()),
+            KeyboardButton("🎧 Support Hub", style=random_btn_style()),
         ],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
+
 async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
     (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
@@ -2623,11 +2985,14 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [
             InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
             InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
-            InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
         ],
         [
-            InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
-            InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
+            InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
+            InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual", style=random_btn_style()),
+        ],
+        [
+            InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
+            InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
         ]
     ]
 
@@ -2638,6 +3003,16 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👇 *Select a provider to manage ranges or toggle settings:*"
     )
     await update.message.reply_text(admin_msg, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+def _format_provider_label(prov: str) -> str:
+    if prov == "slvirtual":
+        return "SL Virtual"
+    if prov == "zenex":
+        return "Zenex"
+    if prov == "mknetwork":
+        return "MK Network"
+    return "ZebraSMS"
 
 
 async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2651,13 +3026,21 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     if data.startswith("admin_prov_"):
         prov = data.replace("admin_prov_", "")
-        prov_label = "Zenex" if prov == "zenex" else ("MK Network" if prov == "mknetwork" else "ZebraSMS")
+        prov_label = _format_provider_label(prov)
         (context.user_data if isinstance(context.user_data, dict) else {})["admin_provider"] = prov
         managed_ranges = await asyncio.to_thread(db_get_managed_ranges, prov)
 
-        ranges_text = "\n".join(
-            [f"• {r['flag']} 🔹 **[{r['service']}]** {r['country']} (`{r['range']}`)" for r in managed_ranges]
-        ) or "No active ranges configured."
+        if prov == "slvirtual":
+            ranges_text = "\n".join(
+                [
+                    f"• {r.get('flag', '🌐')} 🔹 **[{r['service']}]** {r['country']} (`{r['range']}`) 🏷 Tag: `{r.get('tag') or 'N/A'}`"
+                    for r in managed_ranges
+                ]
+            ) or "No active ranges configured."
+        else:
+            ranges_text = "\n".join(
+                [f"• {r.get('flag', '🌐')} 🔹 **[{r['service']}]** {r['country']} (`{r['range']}`)" for r in managed_ranges]
+            ) or "No active ranges configured."
 
         msg = (
             f"🛠 **Admin Panel: {prov_label}** 🛠\n\n"
@@ -2666,11 +3049,11 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         )
         keyboard = [
             [
-                InlineKeyboardButton("➕ Add Range 🟢", callback_data=f"admin_add_{prov}", style=random_btn_style()),
-                InlineKeyboardButton("🗑 Delete Range 🔴", callback_data=f"admin_del_select_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("➕ Add Range", callback_data=f"admin_add_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("🗑 Delete Range", callback_data=f"admin_del_select_{prov}", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("⚠️ Clear All 🟠", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
+                InlineKeyboardButton("⚠️ Clear All", callback_data=f"admin_clear_{prov}", style=random_btn_style()),
                 InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())
             ]
         ]
@@ -2684,11 +3067,14 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             [
                 InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
                 InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
-            InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
             ],
             [
-                InlineKeyboardButton("🧪 Toggle Fake SMS 🟠", callback_data="admin_toggle_fake", style=random_btn_style()),
-                InlineKeyboardButton("📢 Broadcast Msg 🔵", callback_data="admin_broadcast", style=random_btn_style()),
+                InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
+                InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual", style=random_btn_style()),
+            ],
+            [
+                InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
+                InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
             ]
         ]
         fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
@@ -2702,11 +3088,15 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     elif data.startswith("admin_add_"):
         prov = data.replace("admin_add_", "")
-        prov_label = "Zenex" if prov == "zenex" else ("MK Network" if prov == "mknetwork" else "ZebraSMS")
+        prov_label = _format_provider_label(prov)
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = prov
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
+        if prov == "slvirtual":
+            prompt_fmt = "`Service | Country | Range | Tag`\n👉 *Example:* `FB | Ethiopia | 251 | SLVN-ETH-4`"
+        else:
+            prompt_fmt = "`Service | Country | Range`\n👉 *Example:* `WhatsApp | Ivory Coast | 22501XXX`"
         await query.message.reply_text(
-            f"✍ **Send configuration for {prov_label}:**\n\n`Service | Country | Range`\n👉 *Example:* `WhatsApp | Ivory Coast | 22501XXX`",
+            f"✍ **Send configuration for {prov_label}:**\n\n{prompt_fmt}",
             parse_mode="Markdown",
         )
         await query.answer()
@@ -2719,18 +3109,25 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             await query.edit_message_text("❌ No active ranges found to delete.")
             return
 
-        keyboard = [
-            [InlineKeyboardButton(f"❌ Delete {r['flag']} {r['service']} ({r['range']}) 🔴", callback_data=f"admin_del_{r['service']}_{r['range']}", style=random_btn_style())]
-            for r in managed_ranges
-        ]
+        keyboard = []
+        for r in managed_ranges:
+            tag_suffix = f" [{r['tag']}]" if r.get("tag") else ""
+            keyboard.append([
+                InlineKeyboardButton(
+                    f"❌ Delete {r.get('flag', '🌐')} {r['service']} ({r['range']}){tag_suffix}",
+                    callback_data=f"admin_del_{prov}_{r['service']}_{r['range']}",
+                    style=random_btn_style(),
+                )
+            ])
         keyboard.append([InlineKeyboardButton("🔙 Back", callback_data=f"admin_prov_{prov}", style=random_btn_style())])
-        await query.edit_message_text(f"🗑 **Select range to delete:**", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text("🗑 **Select range to delete:**", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data.startswith("admin_del_"):
-        parts = data.replace("admin_del_", "").split("_", 1)
-        if len(parts) == 2:
-            srv_to_del, range_to_del = parts[0], parts[1]
-            await asyncio.to_thread(db_delete_specific_range, range_to_del, srv_to_del)
+        rest = data.replace("admin_del_", "", 1)
+        parts = rest.split("_", 2)
+        if len(parts) == 3:
+            prov_to_del, srv_to_del, range_to_del = parts[0], parts[1], parts[2]
+            await asyncio.to_thread(db_delete_specific_range, range_to_del, srv_to_del, prov_to_del)
             invalidate_liveaccess_cache()
             await query.answer(f"Deleted {srv_to_del} range {range_to_del}", show_alert=True)
             await query.edit_message_text(f"✅ **Range `{range_to_del}` for service `{srv_to_del}` deleted.**", parse_mode="Markdown")
@@ -2757,8 +3154,33 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         await query.edit_message_text("🗑 **All configured ranges cleared.**")
 
 
-async def _allocate_single_provider_number(provider: str, range_val: str) -> tuple[str, str, str | None, int | None] | None:
-    """Requests one number from ZebraSMS or MK Network v3 and normalizes the result."""
+async def _allocate_single_provider_number(
+    provider: str,
+    range_val: str,
+    service: str = "WhatsApp",
+    tag: str = "",
+    country: str = "",
+) -> tuple[str, str, str | None, int | str | None] | None:
+    """Requests one number from ZebraSMS, MK Network v3, Zenex, or SL Virtual and normalizes the result."""
+    if provider == "slvirtual" and slv_client:
+        c_code = "ET" if "Ethiopia" in (country or "") else None
+        res = await slv_client.get_number(
+            range_val=range_val,
+            service=service or "WhatsApp",
+            tag=tag or None,
+            country_code=c_code,
+        )
+        if isinstance(res, dict) and res.get("status") == "success":
+            d = res.get("data") or {}
+            num_val = d.get("phoneNumber")
+            rental_id = d.get("rentalId")
+            country_val = d.get("country")
+            if num_val:
+                num_str = str(num_val).strip()
+                alloc_key = f"slv_{rental_id}" if rental_id else f"slv_{re.sub(r'\\D', '', num_str)}"
+                return alloc_key, num_str, country_val, rental_id
+        return None
+
     if provider == "mknetwork" and mknetwork_client:
         res = await mknetwork_client.get_number(range_val=range_val)
         if isinstance(res, dict):
@@ -2836,20 +3258,25 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             await query.edit_message_text(f"⚠ No ranges found for service `{selected_service}`.", parse_mode="Markdown")
             return
 
-        seen_countries = set()
+        seen_keys = set()
         unique_country_ranges = []
         for r in matching_ranges:
+            prov = r.get("provider", "zebrasms")
             c_key = (r.get("country") or "").strip().lower()
-            if c_key and c_key not in seen_countries:
-                seen_countries.add(c_key)
+            t_key = (r.get("tag") or "").strip().lower()
+            dedupe_k = (c_key, t_key) if prov == "slvirtual" else c_key
+            if c_key and dedupe_k not in seen_keys:
+                seen_keys.add(dedupe_k)
                 unique_country_ranges.append(r)
 
-        country_buttons = [
-            InlineKeyboardButton(
-                f"{r['flag']} {r['country']}",
-                callback_data=f"prov_{r.get('provider', 'zebrasms')}_{r['range']}", style=random_btn_style())
-            for r in unique_country_ranges
-        ]
+        country_buttons = []
+        for r in unique_country_ranges:
+            prov = r.get("provider", "zebrasms")
+            tag_val = (r.get("tag") or "").strip()
+            cb = f"prov_{prov}_{r['range']}_{tag_val}" if prov == "slvirtual" else f"prov_{prov}_{r['range']}"
+            btn_label = f"{r['flag']} {r['country']} ({tag_val})" if (prov == "slvirtual" and tag_val) else f"{r['flag']} {r['country']}"
+            country_buttons.append(InlineKeyboardButton(btn_label, callback_data=cb, style=random_btn_style()))
+
         keyboard = [country_buttons[i:i + 2] for i in range(0, len(country_buttons), 2)]
         keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())])
 
@@ -2871,7 +3298,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
@@ -2883,9 +3310,20 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         is_change = data.startswith("change_")
         clean_data = data.replace("change_", "", 1) if is_change else data.replace("prov_", "", 1)
 
-        parts = clean_data.split("_", 1)
+        parts = clean_data.split("_", 2)
         chosen_provider = parts[0]
-        selected_range = parts[1]
+        if chosen_provider == "slvirtual" and len(parts) == 3:
+            selected_range = parts[1]
+            target_tag = parts[2]
+        elif len(parts) == 3:
+            selected_range = f"{parts[1]}_{parts[2]}"
+            target_tag = ""
+        elif len(parts) == 2:
+            selected_range = parts[1]
+            target_tag = ""
+        else:
+            selected_range = parts[0]
+            target_tag = ""
 
         if is_change:
             try:
@@ -2895,27 +3333,56 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 
         all_ranges = await get_live_and_managed_ranges()
         matched_item = next(
-            (r for r in all_ranges if r["range"] == selected_range and r.get("provider", "zebrasms") == chosen_provider),
-            next((r for r in all_ranges if r["range"] == selected_range), {}),
+            (
+                r for r in all_ranges
+                if r["range"] == selected_range
+                and r.get("provider", "zebrasms") == chosen_provider
+                and (chosen_provider != "slvirtual" or r.get("tag", "") == target_tag)
+            ),
+            next(
+                (r for r in all_ranges if r["range"] == selected_range and r.get("provider", "zebrasms") == chosen_provider),
+                next((r for r in all_ranges if r["range"] == selected_range), {}),
+            ),
         )
 
         c_name, flag_icon = auto_detect_country_and_flag(matched_item.get("country", ""), selected_range)
+        stored_tag = (matched_item.get("tag") or target_tag or "").strip()
+        srv_name = matched_item.get("service", "WhatsApp")
 
         loading_msg = await context.bot.send_message(
             chat_id=chat_id,
-            text=f"⏳ Requesting 2 fresh numbers for {flag_icon} range `{selected_range}`...",
+            text=f"⏳ Requesting fresh number for {flag_icon} range `{selected_range}`...",
             parse_mode="Markdown"
         )
 
         allocated_results = []
         await asyncio.sleep(0.2)
+
         raw_allocs = list(await asyncio.gather(
-            _allocate_single_provider_number(chosen_provider, selected_range),
-            _allocate_single_provider_number(chosen_provider, selected_range),
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
         ))
         if not any(raw_allocs):
             await asyncio.sleep(0.3)
-            raw_allocs.append(await _allocate_single_provider_number(chosen_provider, selected_range))
+            raw_allocs.append(await _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ))
         seen_nums = set()
         for entry in raw_allocs:
             if entry:
@@ -2945,8 +3412,10 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         "number": allocated_num,
                         "provider": chosen_provider,
                         "service": matched_item.get("display_service") or matched_item.get("service", "OTP"),
-                        "request_id": req_id,
+                        "request_id": req_id if chosen_provider == "mknetwork" else None,
+                        "rental_id": req_id if chosen_provider == "slvirtual" else None,
                         "first_name": rand_fname,
+                        "tag": stored_tag or "Default",
                     }
                     btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
                     flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
@@ -2954,13 +3423,15 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num)), style=random_btn_style())]
                     )
 
+            tag_line = f"\n🏷 **Batch Tag:** `{stored_tag}`" if (chosen_provider == "slvirtual" and stored_tag) else ""
             msg = (
                 f"✅ **Allocated ({len(allocated_results)}x)!**\n\n"
                 f"👤 **First Name:** `{rand_fname}`\n"
-                f"👤 **Last Name:** `{rand_lname}`"
+                f"👤 **Last Name:** `{rand_lname}`{tag_line}"
             )
 
-            action_row = [InlineKeyboardButton("🔄 Change 🟠", callback_data=f"change_{chosen_provider}_{selected_range}", style=random_btn_style())]
+            change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}" if chosen_provider == "slvirtual" else f"change_{chosen_provider}_{selected_range}"
+            action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
             safe_ch_url = _sanitize_button_url(CHANNEL_URL)
             if safe_ch_url:
                 action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
@@ -2987,7 +3458,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 [InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())]
             ])
             await loading_msg.edit_text(
-                f"❌ **Out of stock or API error hit.** Tap below to try again or choose another service.",
+                "❌ **Out of stock or API error hit.** Tap below to try again or choose another service.",
                 parse_mode="Markdown",
                 reply_markup=fallback_keyboard
             )
@@ -3012,12 +3483,6 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 # --- Force-Join System Helpers ---
 
 async def _resolve_active_force_join_targets(bot) -> list[dict]:
-    """
-    Builds the active list of required channels and groups:
-    1. Uses FORCE_JOIN_CHATS if configured.
-    2. Otherwise automatically includes CHANNEL_CHAT_ID (with CHANNEL_URL) and all tracked groups
-       that have an invite link or public username.
-    """
     if FORCE_JOIN_CHATS:
         return list(FORCE_JOIN_CHATS)
 
@@ -3067,7 +3532,6 @@ async def _resolve_active_force_join_targets(bot) -> list[dict]:
 
 
 async def get_missing_force_join_chats(bot, user_id: int) -> list[dict]:
-    """Returns required channels/groups that user_id has not joined yet."""
     if ADMIN_ID != 0 and user_id == ADMIN_ID:
         return []
 
@@ -3103,10 +3567,6 @@ def build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup
 
 
 async def enforce_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """
-    Checks force-join requirement for private chats.
-    Returns True if user has joined all required channels & groups, False if blocked.
-    """
     chat = update.effective_chat
     user = update.effective_user
     if not chat or not user or chat.type != "private":
@@ -3209,7 +3669,6 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_group_chat_tracking(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Automatically tracks group/supergroup chat IDs for country broadcasts."""
     chat = update.effective_chat
     if chat and chat.type in ("group", "supergroup"):
         asyncio.create_task(asyncio.to_thread(db_add_group, chat.id))
@@ -3317,25 +3776,44 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range"):
         prov = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range")
 
-        if text.count("|") != 2:
-            await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
-            return
-
-        parts = [p.strip() for p in text.split("|")]
-        service = parts[0]
-        country = parts[1]
-        range_val = re.sub(r"\s+", "", parts[2])
+        if prov == "slvirtual":
+            if text.count("|") not in (2, 3):
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range | Tag`", parse_mode="Markdown")
+                return
+            parts = [p.strip() for p in text.split("|")]
+            service = parts[0].upper()
+            country = parts[1]
+            range_val = re.sub(r"\s+", "", parts[2])
+            tag_val = parts[3] if len(parts) == 4 else ""
+        else:
+            if text.count("|") != 2:
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
+                return
+            parts = [p.strip() for p in text.split("|")]
+            service = parts[0]
+            country = parts[1]
+            range_val = re.sub(r"\s+", "", parts[2])
+            tag_val = ""
 
         c_name, detected_flag = auto_detect_country_and_flag(country, range_val)
 
-        saved_ok = await asyncio.to_thread(db_add_managed_range, service, c_name, detected_flag, range_val, prov)
+        saved_ok = await asyncio.to_thread(
+            db_add_managed_range,
+            service,
+            c_name,
+            detected_flag,
+            range_val,
+            prov,
+            tag_val,
+        )
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         invalidate_liveaccess_cache()
         await get_live_and_managed_ranges(force_refresh=True)
 
         if saved_ok:
+            tag_info = f"\n🏷 Tag: `{tag_val or 'None'}`" if prov == "slvirtual" else ""
             await msg.reply_text(
-                f"✅ **Successfully saved range!**\n📌 Service: `{service}`\n{detected_flag} Country: `{c_name}`\n🔢 Range: `{range_val}`",
+                f"✅ **Successfully saved range!**\n📌 Service: `{service}`\n{detected_flag} Country: `{c_name}`\n🔢 Range: `{range_val}`{tag_info}",
                 parse_mode="Markdown",
                 reply_markup=get_main_keyboard(),
             )
@@ -3357,7 +3835,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             return
 
         service_buttons = [
-            InlineKeyboardButton(f"🛡️ {srv} 🟢", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
             for srv in services
         ]
         keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
@@ -3414,6 +3892,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(global_zebrasms_poller(application))
     application.create_task(global_mknetwork_poller(application))
     application.create_task(global_zenex_poller(application))
+    application.create_task(global_slv_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
@@ -3443,5 +3922,5 @@ if __name__ == "__main__":
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
 
-    print("🤖 Bot running with high-concurrency ZebraSMS + MK Network v3 integration...")
+    print("🤖 Bot running with high-concurrency ZebraSMS + MK Network v3 + Zenex + SL Virtual integration...")
     app.run_polling(drop_pending_updates=True)
