@@ -1411,31 +1411,38 @@ def detect_message_language(text: str) -> str:
 
 
 def extract_code(message_text: str) -> str:
-    s = (message_text or "")
-    if not s.strip():
+    s = (message_text or "").strip()
+    if not s:
         return "No code found"
-    scrubbed = re.sub(r"<#>", " ", s)
-    scrubbed = re.sub(r"https?://\S+|www\.\S+|\b[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", " ", scrubbed)
+
+    tagged_match = re.search(
+        r"(?:<#>\s*|code(?:\s+is)?[\s:]+|otp(?:\s+is)?[\s:]+)(\d{4,12})",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if tagged_match:
+        return tagged_match.group(1)
+
+    scrubbed = re.sub(r"https?://\S+|www\.\S+|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", " ", s)
     scrubbed = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9_])", " ", scrubbed)
 
-    for m in re.finditer(r"(?<!\d)(\d{2,4})[\s\-–—]+(\d{2,4})(?!\d)", scrubbed):
+    for m in re.finditer(r"(?<!\d)(\d{2,6})[\s\-–—]+(\d{2,6})(?!\d)", scrubbed):
         part1, part2 = m.group(1), m.group(2)
         joined = f"{part1}{part2}"
-        start_idx = m.start()
-        end_idx = m.end()
-        if start_idx > 0 and scrubbed[start_idx - 1] in "-:/":
+        start_i = m.start()
+        end_i = m.end()
+        if start_i > 0 and scrubbed[start_i - 1] in "-:/":
             continue
-        if end_idx < len(scrubbed) and scrubbed[end_idx] in "-:/":
+        if end_i < len(scrubbed) and scrubbed[end_i] in "-:/":
             continue
-        if 4 <= len(joined) <= 8:
+        if 4 <= len(joined) <= 12:
             return joined
 
-    match = re.search(r"(?<!\d)\d{4,8}(?!\d)", scrubbed)
+    match = re.search(r"(?<!\d)\d{4,12}(?!\d)", scrubbed)
     if match:
         return match.group(0)
 
     return "No code found"
-
 
 # --- ZebraSMS API Client ---
 
