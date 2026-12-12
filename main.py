@@ -1856,6 +1856,538 @@ class AxmirSMSClient:
 
 axmir_client = AxmirSMSClient(AXMIR_API_KEY) if AXMIR_API_KEY else None
 
+# --- 6TH PROVIDER: CNIPRN (.txt Pool + CDR Poller + Supabase Sync) ---
+import hashlib
+import sqlite3
+
+CNIPRN_API_URL = os.getenv("CNIPRN_API_URL", os.getenv("API_URL", "https://cniprn.cc/api/messages/cdr")).strip(" '\"")
+CNIPRN_API_TOKEN = os.getenv("CNIPRN_API_TOKEN", os.getenv("API_TOKEN", "CN-G1ERUI81")).strip(" '\"")
+_cniprn_limit_raw = os.getenv("CNIPRN_POLL_LIMIT", os.getenv("POLL_LIMIT", "50")).strip(" '\"")
+CNIPRN_POLL_LIMIT = int(_cniprn_limit_raw) if _cniprn_limit_raw.isdigit() else 50
+CNIPRN_DB_NAME = os.getenv("CNIPRN_DB_NAME", os.getenv("DB_NAME", "otp_bot.db")).strip(" '\"")
+CNIPRN_NUMBERS_TABLE = os.getenv("CNIPRN_NUMBERS_TABLE", "cniprn_numbers").strip(" '\"")
+CNIPRN_OTPS_TABLE = os.getenv("CNIPRN_OTPS_TABLE", "cniprn_processed_otps").strip(" '\"")
+
+
+def cniprn_init_db() -> None:
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS numbers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phone_number TEXT UNIQUE NOT NULL,
+            service TEXT DEFAULT 'General',
+            country TEXT DEFAULT 'Unknown',
+            status TEXT DEFAULT 'available',
+            allocated_to INTEGER,
+            allocated_at TIMESTAMP
+        )
+        """
+    )
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS processed_otps (
+            msg_id TEXT PRIMARY KEY
+        )
+        """
+    )
+    c.execute("PRAGMA table_info(numbers)")
+    cols = {row[1] for row in c.fetchall()}
+    if "service" not in cols:
+        c.execute("ALTER TABLE numbers ADD COLUMN service TEXT DEFAULT 'General'")
+    if "country" not in cols:
+        c.execute("ALTER TABLE numbers ADD COLUMN country TEXT DEFAULT 'Unknown'")
+    conn.commit()
+    conn.close()
+
+
+def cniprn_build_msg_id(recipient_number: str, sender: str, otp_text: str, state: str) -> str:
+    raw = f"{recipient_number}|{sender}|{otp_text}|{state}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def sb_sync_numbers(rows: list[dict]) -> None:
+    if not supabase or not rows:
+        return
+    try:
+        supabase.table(CNIPRN_NUMBERS_TABLE).upsert(rows, on_conflict="phone_number").execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] sync_numbers skipped/error: {e}")
+
+
+def sb_pull_available_numbers() -> list[dict]:
+    if not supabase:
+        return []
+    try:
+        res = (
+            supabase.table(CNIPRN_NUMBERS_TABLE)
+            .select("phone_number,service,country,status,allocated_to")
+            .eq("status", "available")
+            .execute()
+        )
+        data = getattr(res, "data", None) or []
+        return [r for r in data if isinstance(r, dict)]
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] pull_available skipped/error: {e}")
+        return []
+
+
+def sb_mark_allocated(phone_number: str, user_id: int) -> None:
+    if not supabase:
+        return
+    try:
+        supabase.table(CNIPRN_NUMBERS_TABLE).update(
+            {"status": "allocated", "allocated_to": int(user_id)}
+        ).eq("phone_number", str(phone_number)).execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] mark_allocated skipped/error: {e}")
+
+
+def sb_mark_used(phone_number: str) -> None:
+    if not supabase:
+        return
+    try:
+        supabase.table(CNIPRN_NUMBERS_TABLE).update(
+            {"status": "used", "allocated_to": None}
+        ).eq("phone_number", str(phone_number)).execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] mark_used skipped/error: {e}")
+
+
+def sb_is_otp_processed(msg_id: str) -> bool:
+    if not supabase or not msg_id:
+        return False
+    try:
+        res = supabase.table(CNIPRN_OTPS_TABLE).select("msg_id").eq("msg_id", msg_id).limit(1).execute()
+        return bool(getattr(res, "data", None))
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] is_otp_processed skipped/error: {e}")
+        return False
+
+
+def sb_mark_otp_processed(msg_id: str) -> None:
+    if not supabase or not msg_id:
+        return
+    try:
+        supabase.table(CNIPRN_OTPS_TABLE).upsert({"msg_id": msg_id}).execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] mark_otp_processed skipped/error: {e}")
+
+
+def cniprn_import_txt_lines(lines: list[str], service_name: str, country_name: str) -> tuple[int, int]:
+    cniprn_init_db()
+    added = 0
+    skipped = 0
+    to_sync: list[dict] = []
+
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    for raw_line in lines:
+        clean_num = re.sub(r"\D", "", str(raw_line or ""))
+        if not clean_num:
+            continue
+        try:
+            c.execute(
+                "INSERT INTO numbers (phone_number, service, country, status) VALUES (?, ?, ?, 'available')",
+                (clean_num, service_name, country_name),
+            )
+            added += 1
+            to_sync.append({
+                "phone_number": clean_num,
+                "service": service_name,
+                "country": country_name,
+                "status": "available",
+                "allocated_to": None,
+            })
+        except sqlite3.IntegrityError:
+            skipped += 1
+    conn.commit()
+    conn.close()
+
+    if to_sync:
+        sb_sync_numbers(to_sync)
+    return added, skipped
+
+
+def sb_delete_cniprn_batch(service: str, country: str) -> None:
+    if not supabase:
+        return
+    try:
+        supabase.table(CNIPRN_NUMBERS_TABLE).delete().eq("service", service).eq("country", country).execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] delete_batch skipped/error: {e}")
+
+
+def sb_clear_all_cniprn() -> None:
+    if not supabase:
+        return
+    try:
+        supabase.table(CNIPRN_NUMBERS_TABLE).delete().neq("phone_number", "").execute()
+    except Exception as e:
+        logging.debug(f"[cniprn supabase] clear_all skipped/error: {e}")
+
+
+def cniprn_get_batches() -> list[tuple[str, str, int, int]]:
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute(
+        "SELECT COALESCE(service, 'General'), COALESCE(country, 'Unknown'), "
+        "COUNT(*), SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) "
+        "FROM numbers GROUP BY service, country ORDER BY service, country"
+    )
+    rows = c.fetchall()
+    conn.close()
+
+    merged: dict[tuple[str, str], list[int]] = {}
+    for srv, cntry, tot, avail in rows:
+        merged[(str(srv or "General"), str(cntry or "Unknown"))] = [int(tot or 0), int(avail or 0)]
+
+    if supabase:
+        try:
+            res = supabase.table(CNIPRN_NUMBERS_TABLE).select("service,country,status").execute()
+            sb_rows = getattr(res, "data", None) or []
+            seen_sqlite = set(merged.keys())
+            for r in sb_rows:
+                if not isinstance(r, dict):
+                    continue
+                srv = str(r.get("service") or "General").strip() or "General"
+                cntry = str(r.get("country") or "Unknown").strip() or "Unknown"
+                key = (srv, cntry)
+                if key not in seen_sqlite:
+                    bucket = merged.setdefault(key, [0, 0])
+                    bucket[0] += 1
+                    if str(r.get("status") or "").lower() == "available":
+                        bucket[1] += 1
+        except Exception as e:
+            logging.debug(f"[cniprn supabase] get_batches skipped/error: {e}")
+
+    return [(k[0], k[1], v[0], v[1]) for k, v in merged.items()]
+
+
+def cniprn_delete_batch(service: str, country: str) -> int:
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute("DELETE FROM numbers WHERE service = ? AND country = ?", (service, country))
+    deleted = c.rowcount
+    conn.commit()
+    conn.close()
+    sb_delete_cniprn_batch(service, country)
+    return max(0, int(deleted or 0))
+
+
+def cniprn_clear_all() -> int:
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute("DELETE FROM numbers")
+    deleted = c.rowcount
+    conn.commit()
+    conn.close()
+    sb_clear_all_cniprn()
+    return max(0, int(deleted or 0))
+
+
+def cniprn_get_available_groups() -> list[tuple[str, str, str, int]]:
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute(
+        "SELECT service, country, MIN(phone_number), COUNT(*) "
+        "FROM numbers WHERE status = 'available' "
+        "GROUP BY service, country"
+    )
+    rows = c.fetchall()
+    conn.close()
+
+    seen_pairs = {(str(r[0] or "General"), str(r[1] or "Unknown")) for r in rows}
+    extra_counts: dict[tuple[str, str], list] = {}
+    for sb_row in sb_pull_available_numbers():
+        srv = str(sb_row.get("service") or "General").strip() or "General"
+        cntry = str(sb_row.get("country") or "Unknown").strip() or "Unknown"
+        num_clean = re.sub(r"\D", "", str(sb_row.get("phone_number") or ""))
+        if not num_clean:
+            continue
+        pair = (srv, cntry)
+        if pair not in seen_pairs:
+            bucket = extra_counts.setdefault(pair, [num_clean[:5], 0])
+            bucket[1] += 1
+
+    merged: list[tuple[str, str, str, int]] = []
+    for srv, cntry, sample_num, cnt in rows:
+        prefix = re.sub(r"\D", "", str(sample_num or ""))[:5] or "0"
+        merged.append((str(srv or "General"), str(cntry or "Unknown"), prefix, int(cnt or 0)))
+    for (srv, cntry), (prefix, cnt) in extra_counts.items():
+        merged.append((srv, cntry, prefix, int(cnt)))
+    return merged
+
+
+def cniprn_allocate_number_sync(service: str, country: str, user_id: int | None = None) -> tuple[str, str, str] | None:
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+
+    if user_id is not None:
+        c.execute(
+            "SELECT id, phone_number FROM numbers WHERE allocated_to = ? AND status = 'allocated'",
+            (user_id,),
+        )
+        for prev_id, prev_phone in c.fetchall():
+            c.execute("UPDATE numbers SET status = 'used', allocated_to = NULL WHERE id = ?", (prev_id,))
+            sb_mark_used(str(prev_phone))
+
+    c.execute(
+        "SELECT id, phone_number, service, country FROM numbers "
+        "WHERE status = 'available' AND service = ? AND country = ? ORDER BY id ASC LIMIT 1",
+        (service, country),
+    )
+    row = c.fetchone()
+    if not row:
+        c.execute(
+            "SELECT id, phone_number, service, country FROM numbers "
+            "WHERE status = 'available' AND service = ? ORDER BY id ASC LIMIT 1",
+            (service,),
+        )
+        row = c.fetchone()
+    if not row:
+        c.execute(
+            "SELECT id, phone_number, service, country FROM numbers "
+            "WHERE status = 'available' ORDER BY id ASC LIMIT 1"
+        )
+        row = c.fetchone()
+
+    if not row:
+        conn.commit()
+        conn.close()
+        return None
+
+    num_id, phone_digits, srv_val, cnt_val = row
+    clean_digits = re.sub(r"\D", "", str(phone_digits or ""))
+    c.execute(
+        "UPDATE numbers SET status = 'allocated', allocated_to = ?, allocated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (user_id, num_id),
+    )
+    conn.commit()
+    conn.close()
+
+    if user_id is not None:
+        sb_mark_allocated(clean_digits, user_id)
+    formatted_num = f"+{clean_digits}" if clean_digits else str(phone_digits)
+    return clean_digits, formatted_num, str(cnt_val or country or "Unknown")
+
+
+def cniprn_lookup_allocated_user(recipient_digits: str) -> tuple[int, str] | None:
+    clean_target = re.sub(r"\D", "", str(recipient_digits or ""))
+    if not clean_target:
+        return None
+    for info in active_allocations.values():
+        if info.get("provider") == "cniprn":
+            alloc_digits = re.sub(r"\D", "", str(info.get("number") or ""))
+            if alloc_digits and alloc_digits == clean_target and info.get("chat_id"):
+                return int(info["chat_id"]), str(info.get("service") or "General")
+
+    cniprn_init_db()
+    conn = sqlite3.connect(CNIPRN_DB_NAME)
+    c = conn.cursor()
+    c.execute(
+        "SELECT allocated_to, service FROM numbers WHERE phone_number = ? AND status = 'allocated' LIMIT 1",
+        (clean_target,),
+    )
+    row = c.fetchone()
+    conn.close()
+    if row and row[0]:
+        return int(row[0]), str(row[1] or "General")
+    return None
+
+
+async def global_cniprn_poller(app):
+    cniprn_init_db()
+    headers = {
+        "X-API-Token": CNIPRN_API_TOKEN,
+        "Accept": "application/json",
+    }
+    params = {
+        "limit": CNIPRN_POLL_LIMIT,
+    }
+
+    while True:
+        try:
+            if CNIPRN_API_URL and CNIPRN_API_TOKEN:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.get(CNIPRN_API_URL, headers=headers, params=params)
+                if resp.status_code != 200:
+                    logging.warning(f"[cniprn cdr] HTTP {resp.status_code}: {resp.text[:200]}")
+                else:
+                    try:
+                        payload = resp.json()
+                    except Exception as parse_err:
+                        logging.error(f"[cniprn cdr] JSON parse error ({parse_err}): {resp.text[:200]}")
+                        payload = []
+
+                    messages = (
+                        payload
+                        if isinstance(payload, list)
+                        else payload.get("data", payload.get("messages", []))
+                        if isinstance(payload, dict)
+                        else []
+                    )
+
+                    if isinstance(messages, list):
+                        conn = sqlite3.connect(CNIPRN_DB_NAME)
+                        c = conn.cursor()
+
+                        for msg in messages:
+                            if not isinstance(msg, dict):
+                                continue
+
+                            state = str(msg.get("state") or "").strip().lower()
+                            recipient_digits = re.sub(r"\D", "", str(msg.get("number") or ""))
+                            otp_text = str(msg.get("content") or "").strip()
+                            sender = str(msg.get("cli") or msg.get("cllr") or "Unknown").strip() or "Unknown"
+
+                            if not recipient_digits or not otp_text:
+                                continue
+                            if state and state not in ("success", "delivered"):
+                                continue
+
+                            msg_id = cniprn_build_msg_id(recipient_digits, sender, otp_text, state)
+                            c.execute("SELECT 1 FROM processed_otps WHERE msg_id = ?", (msg_id,))
+                            if c.fetchone() or sb_is_otp_processed(msg_id):
+                                continue
+
+                            match = cniprn_lookup_allocated_user(recipient_digits)
+                            if not match:
+                                continue
+
+                            target_user_id, service_label = match
+                            target_num = f"+{recipient_digits}"
+                            otp_code = extract_code(otp_text)
+
+                            alloc_info = None
+                            for info in active_allocations.values():
+                                if info.get("provider") == "cniprn":
+                                    if re.sub(r"\D", "", str(info.get("number") or "")) == recipient_digits:
+                                        alloc_info = info
+                                        break
+
+                            if not alloc_info:
+                                c_name, flag_icon = auto_detect_country_and_flag("", target_num)
+                                alloc_info = {
+                                    "chat_id": target_user_id,
+                                    "country": c_name,
+                                    "flag": flag_icon,
+                                    "number": target_num,
+                                    "provider": "cniprn",
+                                    "service": service_label,
+                                    "request_id": None,
+                                    "rental_id": None,
+                                    "first_name": "",
+                                    "tag": "CNIPRN",
+                                }
+
+                            try:
+                                await dispatch_otp(
+                                    app,
+                                    alloc_info,
+                                    target_num,
+                                    otp_code,
+                                    sender,
+                                    otp_text,
+                                )
+                                c.execute(
+                                    "INSERT OR IGNORE INTO processed_otps (msg_id) VALUES (?)",
+                                    (msg_id,),
+                                )
+                                conn.commit()
+                                sb_mark_otp_processed(msg_id)
+                            except Exception as send_err:
+                                logging.error(f"[cniprn cdr] Failed dispatch to {target_user_id}: {send_err}")
+
+                        conn.close()
+        except Exception as e:
+            logging.error(f"[cniprn cdr] Poller error: {e}")
+
+        await asyncio.sleep(10.0)
+
+
+async def handle_cniprn_upload_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    msg = update.message
+    if not msg:
+        return False
+
+    ud = context.user_data if isinstance(context.user_data, dict) else {}
+    step = ud.get("cniprn_upload_step")
+    if not step:
+        return False
+
+    user_id = msg.from_user.id if msg.from_user else None
+    if ADMIN_ID != 0 and user_id != ADMIN_ID:
+        ud.pop("cniprn_upload_step", None)
+        await msg.reply_text("⛔ Access denied.")
+        return True
+
+    if step == "service":
+        service_name = (msg.text or "").strip()
+        if not service_name:
+            await msg.reply_text("⚠️ Send a valid service name (e.g., `Facebook` or `WhatsApp`).", parse_mode="Markdown")
+            return True
+        ud["cniprn_upload_service"] = service_name
+        ud["cniprn_upload_step"] = "country"
+        await msg.reply_text(
+            f"✅ Service: **{service_name}**\n\nStep 2 of 3: Send the **country** name (e.g., `Italy`).",
+            parse_mode="Markdown",
+        )
+        return True
+
+    if step == "country":
+        country_name = (msg.text or "").strip()
+        if not country_name:
+            await msg.reply_text("⚠️ Send a valid country name (e.g., `Italy`).", parse_mode="Markdown")
+            return True
+        ud["cniprn_upload_country"] = country_name
+        ud["cniprn_upload_step"] = "file"
+        await msg.reply_text(
+            f"✅ Country: **{country_name}**\n\nStep 3 of 3: Send the **.txt file** (one number per line).",
+            parse_mode="Markdown",
+        )
+        return True
+
+    if step == "file":
+        doc = msg.document
+        if not doc or not (doc.file_name or "").lower().endswith(".txt"):
+            await msg.reply_text("⚠️ Please send a valid `.txt` document.", parse_mode="Markdown")
+            return True
+
+        tg_file = await doc.get_file()
+        raw_bytes = await tg_file.download_as_bytearray()
+        lines = raw_bytes.decode("utf-8-sig", errors="ignore").splitlines()
+
+        srv_name = ud.get("cniprn_upload_service", "General")
+        cnt_name = ud.get("cniprn_upload_country", "Unknown")
+
+        added, skipped = await asyncio.to_thread(cniprn_import_txt_lines, lines, srv_name, cnt_name)
+        ud.pop("cniprn_upload_step", None)
+        ud.pop("cniprn_upload_service", None)
+        ud.pop("cniprn_upload_country", None)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+
+        await msg.reply_text(
+            "✅ **CNIPRN `.txt` Upload Complete!**\n"
+            f"📌 **Service:** `{srv_name}`\n"
+            f"🌍 **Country:** `{cnt_name}`\n"
+            f"➕ **Added:** `{added}`\n"
+            f"⏭ **Duplicates/Skipped:** `{skipped}`",
+            parse_mode="Markdown",
+            reply_markup=get_main_keyboard(),
+        )
+        return True
+
+    return False
+
+
 
 def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
     provider_label_map: dict[tuple[str, str], str] = {}
@@ -2143,6 +2675,18 @@ async def _build_live_and_managed_ranges() -> list:
     combined = []
     for ranges_list in per_sender_ranges.values():
         combined.extend(ranges_list)
+
+    for srv_name, cntry_name, sample_prefix, _cnt in await asyncio.to_thread(cniprn_get_available_groups):
+        c_name, detected_flag = auto_detect_country_and_flag(cntry_name, sample_prefix)
+        combined.append({
+            "service": srv_name,
+            "country": c_name,
+            "flag": detected_flag,
+            "range": sample_prefix,
+            "provider": "cniprn",
+            "from_db": True,
+            "tag": "",
+        })
 
     combined = _disambiguate_service_labels(combined)
 
@@ -3144,6 +3688,11 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ],
         [
             InlineKeyboardButton("⚡ Axmir SMS", callback_data="admin_prov_axmir", style=random_btn_style()),
+            InlineKeyboardButton("📄 CNIPRN .txt Upload", callback_data="admin_cniprn_upload", style=random_btn_style()),
+        ],
+        [
+            InlineKeyboardButton("🗑 Clear CNIPRN Batch", callback_data="admin_cniprn_del_menu", style=random_btn_style()),
+            InlineKeyboardButton("⚠️ Clear All CNIPRN", callback_data="admin_cniprn_clear_all", style=random_btn_style()),
         ],
         [
             InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
@@ -3231,6 +3780,11 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             ],
             [
                 InlineKeyboardButton("⚡ Axmir SMS", callback_data="admin_prov_axmir", style=random_btn_style()),
+                InlineKeyboardButton("📄 CNIPRN .txt Upload", callback_data="admin_cniprn_upload", style=random_btn_style()),
+            ],
+            [
+                InlineKeyboardButton("🗑 Clear CNIPRN Batch", callback_data="admin_cniprn_del_menu", style=random_btn_style()),
+                InlineKeyboardButton("⚠️ Clear All CNIPRN", callback_data="admin_cniprn_clear_all", style=random_btn_style()),
             ],
             [
                 InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
@@ -3299,6 +3853,89 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         status_text = "Enabled 🟢" if fake_otp_settings["enabled"] else "Disabled 🔴"
         await query.answer(f"Fake SMS Simulator is now {status_text}", show_alert=True)
         await query.edit_message_text(f"🧪 **Fake SMS Simulation Status:** {status_text}")
+
+    elif data == "admin_cniprn_del_menu":
+        await query.answer()
+        batches = await asyncio.to_thread(cniprn_get_batches)
+        if not batches:
+            await query.edit_message_text(
+                "📄 **CNIPRN Pool is Empty**\n\nNo uploaded `.txt` batches found.",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]
+                ]),
+            )
+            return
+
+        keyboard = []
+        batch_map = (context.user_data if isinstance(context.user_data, dict) else {}).setdefault("cniprn_del_batches", {})
+        for idx_b, (srv_b, cntry_b, tot_b, avail_b) in enumerate(batches):
+            batch_map[str(idx_b)] = (srv_b, cntry_b)
+            _, flg_b = auto_detect_country_and_flag(cntry_b, "")
+            keyboard.append([
+                InlineKeyboardButton(
+                    f"❌ {flg_b} {srv_b} | {cntry_b} ({avail_b}/{tot_b} avail)",
+                    callback_data=f"admin_cniprn_del_batch_{idx_b}",
+                    style=random_btn_style(),
+                )
+            ])
+        keyboard.append([InlineKeyboardButton("⚠️ Clear All CNIPRN", callback_data="admin_cniprn_clear_all", style=random_btn_style())])
+        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())])
+
+        await query.edit_message_text(
+            "🗑 **Select a CNIPRN `.txt` Batch (Service | Country) to Delete:**",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+        return
+
+    elif data.startswith("admin_cniprn_del_batch_"):
+        batch_idx = data.replace("admin_cniprn_del_batch_", "", 1)
+        batch_map = (context.user_data if isinstance(context.user_data, dict) else {}).get("cniprn_del_batches") or {}
+        target = batch_map.get(batch_idx)
+        if not target:
+            await query.answer("Batch selection expired. Re-open the menu.", show_alert=True)
+            return
+        srv_b, cntry_b = target
+        deleted_cnt = await asyncio.to_thread(cniprn_delete_batch, srv_b, cntry_b)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+        await query.answer(f"Removed {deleted_cnt} CNIPRN numbers", show_alert=True)
+        await query.edit_message_text(
+            f"✅ **Deleted CNIPRN Batch**\n📌 **Service:** `{srv_b}`\n🌍 **Country:** `{cntry_b}`\n🗑 **Removed Numbers:** `{deleted_cnt}`",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗑 Delete Another Batch", callback_data="admin_cniprn_del_menu", style=random_btn_style())],
+                [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())],
+            ]),
+        )
+        return
+
+    elif data == "admin_cniprn_clear_all":
+        deleted_cnt = await asyncio.to_thread(cniprn_clear_all)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+        await query.answer(f"Cleared {deleted_cnt} CNIPRN numbers", show_alert=True)
+        await query.edit_message_text(
+            f"⚠️ **All CNIPRN Numbers Cleared!**\n🗑 **Removed Numbers:** `{deleted_cnt}`",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())],
+            ]),
+        )
+        return
+
+    elif data == "admin_cniprn_upload":
+        await query.answer()
+        ud = context.user_data if isinstance(context.user_data, dict) else {}
+        ud["cniprn_upload_step"] = "service"
+        ud["waiting_for_range"] = None
+        ud["waiting_for_broadcast"] = False
+        await query.message.reply_text(
+            "📄 **CNIPRN `.txt` Pool Upload — Step 1 of 3**\n\nSend the **service** name (e.g., `Facebook` or `WhatsApp`).",
+            parse_mode="Markdown",
+        )
+        return
 
     elif data == "admin_broadcast":
         await query.answer()
@@ -3400,6 +4037,17 @@ async def _allocate_single_provider_number(
                 digits_clean = re.sub(r"\D", "", num_str)
                 alloc_key = f"axmir_{digits_clean}" if digits_clean else num_str
                 return alloc_key, num_str, country_val, None
+        return None
+
+    if provider == "cniprn":
+        alloc_res = await asyncio.to_thread(
+            cniprn_allocate_number_sync,
+            service or "General",
+            country or "Unknown",
+        )
+        if alloc_res:
+            clean_digits, formatted_num, cnt_val = alloc_res
+            return f"cniprn_{clean_digits}", formatted_num, cnt_val or country, None
         return None
 
     if zebrasms_client:
@@ -3593,6 +4241,10 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                         "first_name": rand_fname,
                         "tag": stored_tag or "Default",
                     }
+                    if chosen_provider == "cniprn":
+                        asyncio.create_task(
+                            asyncio.to_thread(sb_mark_allocated, re.sub(r"\D", "", str(allocated_num)), chat_id)
+                        )
                     btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
                     flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
                     number_copy_buttons.append(
@@ -3855,6 +4507,9 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if not msg:
         return
 
+    if await handle_cniprn_upload_flow(update, context):
+        return
+
     chat = update.effective_chat
     user_chat_id = chat.id
     if chat and chat.type in ("group", "supergroup"):
@@ -4070,6 +4725,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(global_zenex_poller(application))
     application.create_task(global_slv_poller(application))
     application.create_task(global_axmir_poller(application))
+    application.create_task(global_cniprn_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
