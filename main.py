@@ -57,6 +57,11 @@ SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" 
 AXMIR_API_KEY = os.getenv("AXMIR_API_KEY", "").strip(" '\"")
 AXMIR_BASE_URL = os.getenv("AXMIR_BASE_URL", "https://axnumberserver.shop/number/api").strip(" '\"")
 
+BASHA_TOKEN = os.getenv("BASHA_TOKEN", os.getenv("BASHA_API_KEY", "")).strip(" '\"")
+BASHA_BASE_URL = os.getenv("BASHA_BASE_URL", "https://basha.cc").strip(" '\"")
+BASHA_NUMBERS_TABLE = os.getenv("BASHA_NUMBERS_TABLE", "basha_numbers").strip(" '\"")
+BASHA_OTPS_TABLE = os.getenv("BASHA_OTPS_TABLE", "basha_processed_otps").strip(" '\"")
+
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '\"")
@@ -1416,14 +1421,14 @@ def extract_code(message_text: str) -> str:
         return "No code found"
 
     tagged_match = re.search(
-        r"(?:<#>\s*|code(?:\s+is)?[\s:]+|otp(?:\s+is)?[\s:]+)(\d{4,12})",
+        r"(?:<#>\s*|code(?:\s+is)?[\s:]+|otp(?:\s+is)?[\s:]+)(\d{4,12}) ",
         s,
         flags=re.IGNORECASE,
     )
     if tagged_match:
         return tagged_match.group(1)
 
-    scrubbed = re.sub(r"https?://\S+|www\.\S+|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", " ", s)
+    scrubbed = re.sub(r"https?://\S+|www\.\S+| [a-zA-Z0-9.-]+\.[a-zA-Z]{2,} ", " ", s)
     scrubbed = re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9_])", " ", scrubbed)
 
     for m in re.finditer(r"(?<!\d)(\d{2,6})[\s\-–—]+(\d{2,6})(?!\d)", scrubbed):
@@ -2396,6 +2401,492 @@ async def handle_cniprn_upload_flow(update: Update, context: ContextTypes.DEFAUL
 
 
 
+# --- BASHA PROVIDER (Supabase-Backed Number Pool + /api/legacy/recent-sms Poller) ---
+
+class BashaClient:
+    """Async client for Basha API (https://basha.cc)."""
+
+    def __init__(self, token: str, base_url: str = "https://basha.cc"):
+        self.token = (token or "").strip()
+        self.base_url = (base_url or "https://basha.cc").rstrip("/")
+        self.headers = {
+            "Authorization": f"Bearer {self.token}",
+            "X-Api-Key": self.token,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(12.0, connect=8.0),
+            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+        )
+
+    async def get_numbers(self) -> list[str]:
+        """GET /api/legacy/numbers — Numbers currently held on the Basha account."""
+        if not self.token:
+            return []
+        try:
+            resp = await self.client.get(f"{self.base_url}/api/legacy/numbers", headers=self.headers)
+            if resp.status_code != 200:
+                logging.warning(f"[basha numbers] HTTP {resp.status_code}: {resp.text[:200]}")
+                return []
+            data = resp.json()
+            if isinstance(data, dict) and isinstance(data.get("numbers"), list):
+                return [re.sub(r"\D", "", str(n)) for n in data["numbers"] if re.sub(r"\D", "", str(n))]
+            return []
+        except Exception as e:
+            logging.error(f"[basha numbers] Request error: {e}")
+            return []
+
+    async def get_recent_sms(self, limit: int = 100, hours: int | None = None) -> list[dict]:
+        """GET /api/legacy/recent-sms — Newest messages across all held numbers."""
+        if not self.token:
+            return []
+        params: dict = {"limit": min(max(int(limit), 1), 200)}
+        if hours is not None:
+            params["hours"] = min(max(int(hours), 1), 24)
+        try:
+            resp = await self.client.get(
+                f"{self.base_url}/api/legacy/recent-sms",
+                headers=self.headers,
+                params=params,
+            )
+            if resp.status_code == 429:
+                retry_after = 1.0
+                try:
+                    retry_after = float(resp.headers.get("Retry-After") or resp.json().get("retry_after") or 1.0)
+                except Exception:
+                    retry_after = 1.0
+                logging.warning(f"[basha recent-sms] 429 rate limited; backing off {retry_after}s")
+                await asyncio.sleep(min(retry_after, 10.0))
+                return []
+            if resp.status_code == 404:
+                return []
+            if resp.status_code != 200:
+                logging.warning(f"[basha recent-sms] HTTP {resp.status_code}: {resp.text[:200]}")
+                return []
+            data = resp.json()
+            if isinstance(data, dict) and isinstance(data.get("messages"), list):
+                return [m for m in data["messages"] if isinstance(m, dict)]
+            return []
+        except Exception as e:
+            logging.error(f"[basha recent-sms] Request error: {e}")
+            return []
+
+
+basha_client = BashaClient(BASHA_TOKEN, BASHA_BASE_URL) if BASHA_TOKEN else None
+
+# In-memory mirror synced with Supabase so Render restarts reload persisted pool immediately
+_basha_local_pool: dict[str, dict] = {}
+_basha_seen_msg_ids: set[str] = set()
+
+
+def basha_build_msg_id(dest_number: str, message_text: str, timestamp: str) -> str:
+    raw = f"{dest_number}|{message_text}|{timestamp}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def basha_sb_sync_numbers(rows: list[dict]) -> None:
+    if not rows:
+        return
+    for r in rows:
+        num_k = re.sub(r"\D", "", str(r.get("phone_number") or ""))
+        if num_k:
+            _basha_local_pool[num_k] = {
+                "phone_number": num_k,
+                "service": str(r.get("service") or "General"),
+                "country": str(r.get("country") or "Unknown"),
+                "status": str(r.get("status") or "available"),
+                "allocated_to": r.get("allocated_to"),
+            }
+    if not supabase:
+        return
+    try:
+        supabase.table(BASHA_NUMBERS_TABLE).upsert(rows, on_conflict="phone_number").execute()
+    except Exception as e:
+        logging.warning(f"[basha supabase] sync_numbers failed: {e}")
+
+
+def basha_sb_pull_all_numbers() -> list[dict]:
+    if supabase:
+        try:
+            res = (
+                supabase.table(BASHA_NUMBERS_TABLE)
+                .select("phone_number,service,country,status,allocated_to")
+                .execute()
+            )
+            data = getattr(res, "data", None) or []
+            rows = [r for r in data if isinstance(r, dict) and r.get("phone_number")]
+            _basha_local_pool.clear()
+            for r in rows:
+                num_k = re.sub(r"\D", "", str(r.get("phone_number") or ""))
+                if num_k:
+                    _basha_local_pool[num_k] = {
+                        "phone_number": num_k,
+                        "service": str(r.get("service") or "General"),
+                        "country": str(r.get("country") or "Unknown"),
+                        "status": str(r.get("status") or "available"),
+                        "allocated_to": r.get("allocated_to"),
+                    }
+            return list(_basha_local_pool.values())
+        except Exception as e:
+            logging.warning(f"[basha supabase] pull_all_numbers failed: {e}")
+    return list(_basha_local_pool.values())
+
+
+def basha_sb_mark_allocated(phone_number: str, user_id: int | None) -> None:
+    clean_num = re.sub(r"\D", "", str(phone_number or ""))
+    if not clean_num:
+        return
+    if clean_num in _basha_local_pool:
+        _basha_local_pool[clean_num]["status"] = "allocated"
+        _basha_local_pool[clean_num]["allocated_to"] = int(user_id) if user_id is not None else None
+    if not supabase:
+        return
+    try:
+        supabase.table(BASHA_NUMBERS_TABLE).update(
+            {"status": "allocated", "allocated_to": int(user_id) if user_id is not None else None}
+        ).eq("phone_number", clean_num).execute()
+    except Exception as e:
+        logging.warning(f"[basha supabase] mark_allocated failed: {e}")
+
+
+def basha_sb_mark_used(phone_number: str) -> None:
+    clean_num = re.sub(r"\D", "", str(phone_number or ""))
+    if not clean_num:
+        return
+    if clean_num in _basha_local_pool:
+        _basha_local_pool[clean_num]["status"] = "used"
+        _basha_local_pool[clean_num]["allocated_to"] = None
+    if not supabase:
+        return
+    try:
+        supabase.table(BASHA_NUMBERS_TABLE).update(
+            {"status": "used", "allocated_to": None}
+        ).eq("phone_number", clean_num).execute()
+    except Exception as e:
+        logging.warning(f"[basha supabase] mark_used failed: {e}")
+
+
+def basha_sb_is_otp_processed(msg_id: str) -> bool:
+    if not msg_id:
+        return False
+    if msg_id in _basha_seen_msg_ids:
+        return True
+    if not supabase:
+        return False
+    try:
+        res = supabase.table(BASHA_OTPS_TABLE).select("msg_id").eq("msg_id", msg_id).limit(1).execute()
+        if bool(getattr(res, "data", None)):
+            _basha_seen_msg_ids.add(msg_id)
+            return True
+        return False
+    except Exception as e:
+        logging.warning(f"[basha supabase] is_otp_processed failed: {e}")
+        return False
+
+
+def basha_sb_mark_otp_processed(msg_id: str) -> None:
+    if not msg_id:
+        return
+    if len(_basha_seen_msg_ids) > MAX_SEEN_SIZE:
+        _basha_seen_msg_ids.clear()
+    _basha_seen_msg_ids.add(msg_id)
+    if not supabase:
+        return
+    try:
+        supabase.table(BASHA_OTPS_TABLE).upsert({"msg_id": msg_id}).execute()
+    except Exception as e:
+        logging.warning(f"[basha supabase] mark_otp_processed failed: {e}")
+
+
+def basha_import_lines(lines: list[str], service_name: str, country_name: str) -> tuple[int, int]:
+    existing_rows = basha_sb_pull_all_numbers()
+    existing_nums = {re.sub(r"\D", "", str(r.get("phone_number") or "")) for r in existing_rows}
+
+    added = 0
+    skipped = 0
+    to_sync: list[dict] = []
+    seen_in_batch: set[str] = set()
+
+    for raw_line in lines:
+        clean_num = re.sub(r"\D", "", str(raw_line or ""))
+        if not clean_num:
+            continue
+        if clean_num in existing_nums or clean_num in seen_in_batch:
+            skipped += 1
+            continue
+        seen_in_batch.add(clean_num)
+        added += 1
+        to_sync.append({
+            "phone_number": clean_num,
+            "service": service_name,
+            "country": country_name,
+            "status": "available",
+            "allocated_to": None,
+        })
+
+    if to_sync:
+        basha_sb_sync_numbers(to_sync)
+    return added, skipped
+
+
+def basha_get_batches() -> list[tuple[str, str, int, int]]:
+    rows = basha_sb_pull_all_numbers()
+    grouped: dict[tuple[str, str], list[int]] = {}
+    for r in rows:
+        srv = str(r.get("service") or "General").strip() or "General"
+        cntry = str(r.get("country") or "Unknown").strip() or "Unknown"
+        bucket = grouped.setdefault((srv, cntry), [0, 0])
+        bucket[0] += 1
+        if str(r.get("status") or "").lower() == "available":
+            bucket[1] += 1
+    return [(k[0], k[1], v[0], v[1]) for k, v in sorted(grouped.items())]
+
+
+def basha_delete_batch(service: str, country: str) -> int:
+    rows = basha_sb_pull_all_numbers()
+    to_remove = [
+        r["phone_number"]
+        for r in rows
+        if str(r.get("service") or "") == service and str(r.get("country") or "") == country
+    ]
+    for num in to_remove:
+        _basha_local_pool.pop(num, None)
+    if supabase:
+        try:
+            supabase.table(BASHA_NUMBERS_TABLE).delete().eq("service", service).eq("country", country).execute()
+        except Exception as e:
+            logging.warning(f"[basha supabase] delete_batch failed: {e}")
+    return len(to_remove)
+
+
+def basha_clear_all() -> int:
+    rows = basha_sb_pull_all_numbers()
+    count = len(rows)
+    _basha_local_pool.clear()
+    if supabase:
+        try:
+            supabase.table(BASHA_NUMBERS_TABLE).delete().neq("phone_number", "").execute()
+        except Exception as e:
+            logging.warning(f"[basha supabase] clear_all failed: {e}")
+    return count
+
+
+def basha_get_available_groups() -> list[tuple[str, str, str, int]]:
+    rows = basha_sb_pull_all_numbers()
+    grouped: dict[tuple[str, str], list] = {}
+    for r in rows:
+        if str(r.get("status") or "").lower() != "available":
+            continue
+        num_clean = re.sub(r"\D", "", str(r.get("phone_number") or ""))
+        if not num_clean:
+            continue
+        srv = str(r.get("service") or "General").strip() or "General"
+        cntry = str(r.get("country") or "Unknown").strip() or "Unknown"
+        pair = (srv, cntry)
+        if pair not in grouped:
+            grouped[pair] = [num_clean[:5] or "0", 0]
+        grouped[pair][1] += 1
+    return [(k[0], k[1], v[0], v[1]) for k, v in sorted(grouped.items())]
+
+
+def basha_allocate_number_sync(service: str, country: str, user_id: int | None = None) -> tuple[str, str, str] | None:
+    rows = basha_sb_pull_all_numbers()
+    available = [r for r in rows if str(r.get("status") or "").lower() == "available"]
+
+    chosen = next(
+        (r for r in available if str(r.get("service") or "") == service and str(r.get("country") or "") == country),
+        None,
+    )
+    if not chosen:
+        chosen = next((r for r in available if str(r.get("service") or "") == service), None)
+    if not chosen and available:
+        chosen = available[0]
+    if not chosen:
+        return None
+
+    clean_digits = re.sub(r"\D", "", str(chosen.get("phone_number") or ""))
+    cnt_val = str(chosen.get("country") or country or "Unknown")
+    basha_sb_mark_allocated(clean_digits, user_id)
+    formatted_num = f"+{clean_digits}" if clean_digits else str(chosen.get("phone_number"))
+    return clean_digits, formatted_num, cnt_val
+
+
+def basha_lookup_allocated_user(recipient_digits: str) -> tuple[int, str, dict | None] | None:
+    clean_target = re.sub(r"\D", "", str(recipient_digits or ""))
+    if not clean_target:
+        return None
+
+    for info in active_allocations.values():
+        if info.get("provider") == "basha":
+            alloc_digits = re.sub(r"\D", "", str(info.get("number") or ""))
+            if alloc_digits and alloc_digits == clean_target and info.get("chat_id"):
+                return int(info["chat_id"]), str(info.get("service") or "General"), info
+
+    # Fallback lookup in Supabase-persisted pool (survives Render restarts!)
+    for r in basha_sb_pull_all_numbers():
+        if str(r.get("status") or "").lower() == "allocated":
+            num_d = re.sub(r"\D", "", str(r.get("phone_number") or ""))
+            if num_d == clean_target and r.get("allocated_to"):
+                return int(r["allocated_to"]), str(r.get("service") or "General"), None
+    return None
+
+
+async def global_basha_poller(app):
+    """Polls Basha GET /api/legacy/recent-sms and routes OTPs to active user allocations."""
+    await asyncio.to_thread(basha_sb_pull_all_numbers)
+    first_run = True
+
+    while True:
+        try:
+            if basha_client and BASHA_TOKEN:
+                # On first startup after Render restart, look back 2 hours; afterward default 1 hour
+                messages = await basha_client.get_recent_sms(limit=100, hours=2 if first_run else None)
+                first_run = False
+
+                for msg in messages:
+                    dest_digits = re.sub(r"\D", "", str(msg.get("destination_number") or ""))
+                    msg_text = str(msg.get("message_text") or "").strip()
+                    sender = str(msg.get("source_number") or "Basha").strip() or "Basha"
+                    ts = str(msg.get("timeStamp") or "").strip()
+                    iso_country = str(msg.get("country_iso_name") or "").strip()
+
+                    if not dest_digits or not msg_text:
+                        continue
+
+                    msg_id = basha_build_msg_id(dest_digits, msg_text, ts)
+                    if await asyncio.to_thread(basha_sb_is_otp_processed, msg_id):
+                        continue
+
+                    match = await asyncio.to_thread(basha_lookup_allocated_user, dest_digits)
+                    if not match:
+                        continue
+
+                    target_user_id, service_label, existing_alloc = match
+                    target_num = f"+{dest_digits}"
+                    otp_code = extract_code(msg_text)
+
+                    if existing_alloc:
+                        alloc_info = existing_alloc
+                    else:
+                        c_name, flag_icon = auto_detect_country_and_flag(iso_country, target_num)
+                        alloc_info = {
+                            "chat_id": target_user_id,
+                            "country": c_name,
+                            "flag": flag_icon,
+                            "number": target_num,
+                            "provider": "basha",
+                            "service": service_label,
+                            "request_id": None,
+                            "rental_id": None,
+                            "first_name": "",
+                            "tag": "BASHA",
+                        }
+
+                    try:
+                        await dispatch_otp(
+                            app,
+                            alloc_info,
+                            target_num,
+                            otp_code,
+                            sender,
+                            msg_text,
+                        )
+                        await asyncio.to_thread(basha_sb_mark_otp_processed, msg_id)
+                    except Exception as send_err:
+                        logging.error(f"[basha recent-sms] Failed dispatch to {target_user_id}: {send_err}")
+        except Exception as e:
+            logging.error(f"[basha recent-sms] Poller error: {e}")
+
+        await asyncio.sleep(3.5)
+
+
+async def handle_basha_upload_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    msg = update.message
+    if not msg:
+        return False
+
+    ud = context.user_data if isinstance(context.user_data, dict) else {}
+    step = ud.get("basha_upload_step")
+    if not step:
+        return False
+
+    user_id = msg.from_user.id if msg.from_user else None
+    if ADMIN_ID != 0 and user_id != ADMIN_ID:
+        ud.pop("basha_upload_step", None)
+        await msg.reply_text("⛔ Access denied.")
+        return True
+
+    if step == "service":
+        service_name = (msg.text or "").strip()
+        if not service_name:
+            await msg.reply_text("⚠️ Send a valid service name (e.g., `WhatsApp` or `Facebook`).", parse_mode="Markdown")
+            return True
+        ud["basha_upload_service"] = service_name
+        ud["basha_upload_step"] = "country"
+        await msg.reply_text(
+            f"✅ Service: **{service_name}**\n\nStep 2 of 3: Send the **country** name (e.g., `Netherlands`).",
+            parse_mode="Markdown",
+        )
+        return True
+
+    if step == "country":
+        country_name = (msg.text or "").strip()
+        if not country_name:
+            await msg.reply_text("⚠️ Send a valid country name (e.g., `Netherlands`).", parse_mode="Markdown")
+            return True
+        ud["basha_upload_country"] = country_name
+        ud["basha_upload_step"] = "file_or_sync"
+        await msg.reply_text(
+            f"✅ Country: **{country_name}**\n\n"
+            "Step 3 of 3: Send a **.txt file** (one number per line) OR reply `SYNC_API` to auto-import all numbers currently on your Basha account (`GET /api/legacy/numbers`).",
+            parse_mode="Markdown",
+        )
+        return True
+
+    if step == "file_or_sync":
+        srv_name = ud.get("basha_upload_service", "General")
+        cnt_name = ud.get("basha_upload_country", "Unknown")
+
+        lines: list[str] = []
+        if msg.document and (msg.document.file_name or "").lower().endswith(".txt"):
+            tg_file = await msg.document.get_file()
+            raw_bytes = await tg_file.download_as_bytearray()
+            lines = raw_bytes.decode("utf-8-sig", errors="ignore").splitlines()
+        elif (msg.text or "").strip().upper() == "SYNC_API":
+            if not basha_client:
+                await msg.reply_text("⚠️ `BASHA_TOKEN` is not configured in environment variables.", parse_mode="Markdown")
+                return True
+            lines = await basha_client.get_numbers()
+            if not lines:
+                await msg.reply_text("⚠️ No numbers returned from `GET /api/legacy/numbers` (or check `BASHA_TOKEN`).", parse_mode="Markdown")
+                return True
+        else:
+            await msg.reply_text("⚠️ Please send a valid `.txt` file or reply `SYNC_API`.", parse_mode="Markdown")
+            return True
+
+        added, skipped = await asyncio.to_thread(basha_import_lines, lines, srv_name, cnt_name)
+        ud.pop("basha_upload_step", None)
+        ud.pop("basha_upload_service", None)
+        ud.pop("basha_upload_country", None)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+
+        await msg.reply_text(
+            "✅ **Basha Pool Import Complete (Persisted to Supabase)!**\n"
+            f"📌 **Service:** `{srv_name}`\n"
+            f"🌍 **Country:** `{cnt_name}`\n"
+            f"➕ **Added:** `{added}`\n"
+            f"⏭ **Duplicates/Skipped:** `{skipped}`",
+            parse_mode="Markdown",
+            reply_markup=get_main_keyboard(),
+        )
+        return True
+
+    return False
+
+
 def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
     provider_label_map: dict[tuple[str, str], str] = {}
     base_provider_counts: dict[str, int] = {}
@@ -2691,6 +3182,18 @@ async def _build_live_and_managed_ranges() -> list:
             "flag": detected_flag,
             "range": sample_prefix,
             "provider": "cniprn",
+            "from_db": True,
+            "tag": "",
+        })
+
+    for srv_name, cntry_name, sample_prefix, _cnt in await asyncio.to_thread(basha_get_available_groups):
+        c_name, detected_flag = auto_detect_country_and_flag(cntry_name, sample_prefix)
+        combined.append({
+            "service": srv_name,
+            "country": c_name,
+            "flag": detected_flag,
+            "range": sample_prefix,
+            "provider": "basha",
             "from_db": True,
             "tag": "",
         })
@@ -3702,6 +4205,13 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("⚠️ Clear All CNIPRN", callback_data="admin_cniprn_clear_all", style=random_btn_style()),
         ],
         [
+            InlineKeyboardButton("📥 Basha Pool Upload", callback_data="admin_basha_upload", style=random_btn_style()),
+            InlineKeyboardButton("🗑 Clear Basha Batch", callback_data="admin_basha_del_menu", style=random_btn_style()),
+        ],
+        [
+            InlineKeyboardButton("⚠️ Clear All Basha", callback_data="admin_basha_clear_all", style=random_btn_style()),
+        ],
+        [
             InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
             InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
         ]
@@ -3717,6 +4227,8 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _format_provider_label(prov: str) -> str:
+    if prov == "basha":
+        return "Basha"
     if prov == "axmir":
         return "Axmir SMS"
     if prov == "slvirtual":
@@ -3932,6 +4444,90 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         )
         return
 
+    elif data == "admin_basha_upload":
+        await query.answer()
+        ud = context.user_data if isinstance(context.user_data, dict) else {}
+        ud["basha_upload_step"] = "service"
+        ud["cniprn_upload_step"] = None
+        ud["waiting_for_range"] = None
+        ud["waiting_for_broadcast"] = False
+        await query.message.reply_text(
+            "📥 **Basha Pool Import — Step 1 of 3**\n\nSend the **service** name (e.g., `WhatsApp` or `Facebook`).",
+            parse_mode="Markdown",
+        )
+        return
+
+    elif data == "admin_basha_del_menu":
+        await query.answer()
+        batches = await asyncio.to_thread(basha_get_batches)
+        if not batches:
+            await query.edit_message_text(
+                "📥 **Basha Pool is Empty**\n\nNo saved Basha batches found in Supabase.",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]
+                ]),
+            )
+            return
+
+        keyboard = []
+        batch_map = (context.user_data if isinstance(context.user_data, dict) else {}).setdefault("basha_del_batches", {})
+        for idx_b, (srv_b, cntry_b, tot_b, avail_b) in enumerate(batches):
+            batch_map[str(idx_b)] = (srv_b, cntry_b)
+            _, flg_b = auto_detect_country_and_flag(cntry_b, "")
+            keyboard.append([
+                InlineKeyboardButton(
+                    f"❌ {flg_b} {srv_b} | {cntry_b} ({avail_b}/{tot_b} avail)",
+                    callback_data=f"admin_basha_del_batch_{idx_b}",
+                    style=random_btn_style(),
+                )
+            ])
+        keyboard.append([InlineKeyboardButton("⚠️ Clear All Basha", callback_data="admin_basha_clear_all", style=random_btn_style())])
+        keyboard.append([InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())])
+
+        await query.edit_message_text(
+            "🗑 **Select a Basha Batch (Service | Country) to Delete:**",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+        return
+
+    elif data.startswith("admin_basha_del_batch_"):
+        batch_idx = data.replace("admin_basha_del_batch_", "", 1)
+        batch_map = (context.user_data if isinstance(context.user_data, dict) else {}).get("basha_del_batches") or {}
+        target = batch_map.get(batch_idx)
+        if not target:
+            await query.answer("Batch selection expired. Re-open the menu.", show_alert=True)
+            return
+        srv_b, cntry_b = target
+        deleted_cnt = await asyncio.to_thread(basha_delete_batch, srv_b, cntry_b)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+        await query.answer(f"Removed {deleted_cnt} Basha numbers", show_alert=True)
+        await query.edit_message_text(
+            f"✅ **Deleted Basha Batch**\n📌 **Service:** `{srv_b}`\n🌍 **Country:** `{cntry_b}`\n🗑 **Removed Numbers:** `{deleted_cnt}`",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗑 Delete Another Batch", callback_data="admin_basha_del_menu", style=random_btn_style())],
+                [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())],
+            ]),
+        )
+        return
+
+    elif data == "admin_basha_clear_all":
+        deleted_cnt = await asyncio.to_thread(basha_clear_all)
+        invalidate_liveaccess_cache()
+        await get_live_and_managed_ranges(force_refresh=True)
+        await query.answer(f"Cleared {deleted_cnt} Basha numbers", show_alert=True)
+        await query.edit_message_text(
+            f"⚠️ **All Basha Numbers Cleared!**\n🗑 **Removed Numbers:** `{deleted_cnt}`",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())],
+            ]),
+        )
+        return
+
     elif data == "admin_cniprn_upload":
         await query.answer()
         ud = context.user_data if isinstance(context.user_data, dict) else {}
@@ -4055,6 +4651,17 @@ async def _allocate_single_provider_number(
         if alloc_res:
             clean_digits, formatted_num, cnt_val = alloc_res
             return f"cniprn_{clean_digits}", formatted_num, cnt_val or country, None
+        return None
+
+    if provider == "basha":
+        alloc_res = await asyncio.to_thread(
+            basha_allocate_number_sync,
+            service or "General",
+            country or "Unknown",
+        )
+        if alloc_res:
+            clean_digits, formatted_num, cnt_val = alloc_res
+            return f"basha_{clean_digits}", formatted_num, cnt_val or country, None
         return None
 
     if zebrasms_client:
@@ -4251,6 +4858,10 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     if chosen_provider == "cniprn":
                         asyncio.create_task(
                             asyncio.to_thread(sb_mark_allocated, re.sub(r"\D", "", str(allocated_num)), chat_id)
+                        )
+                    elif chosen_provider == "basha":
+                        asyncio.create_task(
+                            asyncio.to_thread(basha_sb_mark_allocated, re.sub(r"\D", "", str(allocated_num)), chat_id)
                         )
                     btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
                     flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
@@ -4517,6 +5128,9 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if await handle_cniprn_upload_flow(update, context):
         return
 
+    if await handle_basha_upload_flow(update, context):
+        return
+
     chat = update.effective_chat
     user_chat_id = chat.id
     if chat and chat.type in ("group", "supergroup"):
@@ -4733,6 +5347,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(global_slv_poller(application))
     application.create_task(global_axmir_poller(application))
     application.create_task(global_cniprn_poller(application))
+    application.create_task(global_basha_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
