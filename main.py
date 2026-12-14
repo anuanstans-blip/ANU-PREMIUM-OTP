@@ -6,11 +6,8 @@ import re
 import random
 import json
 import time
-from pathlib import Path
 import pyotp
 import httpx
-from openpyxl import Workbook, load_workbook
-from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 from keep_alive import keep_alive
 from supabase import create_client, Client
 from telegram import (
@@ -27,7 +24,6 @@ from telegram.ext import (
     CommandHandler,
     MessageHandler,
     CallbackQueryHandler,
-    ConversationHandler,
     ContextTypes,
     filters,
 )
@@ -995,7 +991,7 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"),
     "uruguay": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
     "venezuela": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-    "aruba": ("Aruba", "🇦🇼"),
+     "aruba": ("Aruba", "🇦🇼"),
     "aw": ("Aruba", "🇦🇼"),
     "297": ("Aruba", "🇦🇼"),
     "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"),
@@ -4555,620 +4551,573 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         await asyncio.to_thread(db_clear_managed_ranges, prov)
         invalidate_liveaccess_cache()
         await query.answer("Ranges cleared!", show_alert=True)
-        await query.edit_message_text(f"⚠️ **All ranges cleared for {_format_provider_label(prov)}.**")
+        await query.edit_message_text("🗑 **All configured ranges cleared.**")
 
 
-async def _check_force_join_membership(bot, user_id: int) -> list[dict]:
-    if not FORCE_JOIN_CHATS:
+async def _allocate_single_provider_number(
+    provider: str,
+    range_val: str,
+    service: str = "WhatsApp",
+    tag: str = "",
+    country: str = "",
+) -> tuple[str, str, str | None, int | str | None] | None:
+    """Requests one number from ZebraSMS, MK Network v3, Zenex, or SL Virtual and normalizes the result."""
+    if provider == "slvirtual" and slv_client:
+        c_code = "ET" if "Ethiopia" in (country or "") else None
+        res = await slv_client.get_number(
+            range_val=range_val,
+            service=service or "WhatsApp",
+            tag=tag or None,
+            country_code=c_code,
+        )
+        if isinstance(res, dict) and res.get("status") == "success":
+            d = res.get("data") or {}
+            num_val = d.get("phoneNumber")
+            rental_id = d.get("rentalId")
+            country_val = d.get("country")
+            if num_val:
+                num_str = str(num_val).strip()
+                slv_digits = re.sub(r"\D", "", num_str)
+                alloc_key = f"slv_{rental_id}" if rental_id else f"slv_{slv_digits}"
+                return alloc_key, num_str, country_val, rental_id
+        return None
+
+    if provider == "mknetwork" and mknetwork_client:
+        res = await mknetwork_client.get_number(range_val=range_val)
+        if isinstance(res, dict):
+            meta_code = res.get("meta", {}).get("code")
+            if meta_code in (200, 0) or res.get("success") is True:
+                row = res.get("data")
+                if isinstance(row, dict) and isinstance(row.get("rows"), list) and row["rows"]:
+                    row = row["rows"][0]
+                elif isinstance(row, list) and row:
+                    row = row[0]
+                elif not isinstance(row, dict):
+                    row = res
+                if isinstance(row, dict):
+                    num_val = (
+                        row.get("number")
+                        or (f"+{row['full_number']}" if row.get("full_number") else None)
+                        or row.get("phone")
+                    )
+                    req_id = row.get("request_id") or row.get("id") or res.get("request_id")
+                    country_val = row.get("country") or res.get("country")
+                    if num_val:
+                        num_str = str(num_val).strip()
+                        if not num_str.startswith("+") and num_str.isdigit():
+                            num_str = f"+{num_str}"
+                        req_int = int(req_id) if req_id is not None and str(req_id).isdigit() else None
+                        digits_clean = re.sub(r"\D", "", num_str)
+                        alloc_key = f"mk_{req_int}" if req_int is not None else f"mk_{digits_clean or num_str}"
+                        return alloc_key, num_str, country_val, req_int
+        return None
+
+    if provider == "zenex" and zenex_client:
+        res = await zenex_client.get_number(range_val=range_val)
+        if isinstance(res, dict) and (res.get("meta", {}).get("code") == 200 or res.get("success") is True):
+            row = res.get("data")
+            if isinstance(row, list) and row:
+                row = row[0]
+            if isinstance(row, dict):
+                num_val = row.get("number") or row.get("copy") or (f"+{row['full_number']}" if row.get("full_number") else None)
+                country_val = row.get("country")
+                if num_val:
+                    digits_only = re.sub(r"\D", "", str(num_val))
+                    alloc_key = f"zenex_{digits_only}" if digits_only else str(num_val)
+                    return alloc_key, str(num_val), country_val, None
+        return None
+
+    if provider == "axmir" and axmir_client:
+        res = await axmir_client.get_number(rid=range_val)
+        if isinstance(res, dict) and str(res.get("status") or "").lower() == "success":
+            row = res.get("data") if isinstance(res.get("data"), dict) else res
+            num_val = row.get("number") or row.get("phone")
+            country_val = row.get("country")
+            if num_val:
+                num_str = str(num_val).strip()
+                if not num_str.startswith("+") and num_str.isdigit():
+                    num_str = f"+{num_str}"
+                digits_clean = re.sub(r"\D", "", num_str)
+                alloc_key = f"axmir_{digits_clean}" if digits_clean else num_str
+                return alloc_key, num_str, country_val, None
+        return None
+
+    if provider == "cniprn":
+        alloc_res = await asyncio.to_thread(
+            cniprn_allocate_number_sync,
+            service or "General",
+            country or "Unknown",
+        )
+        if alloc_res:
+            clean_digits, formatted_num, cnt_val = alloc_res
+            return f"cniprn_{clean_digits}", formatted_num, cnt_val or country, None
+        return None
+
+    if provider == "basha":
+        alloc_res = await asyncio.to_thread(
+            basha_allocate_number_sync,
+            service or "General",
+            country or "Unknown",
+        )
+        if alloc_res:
+            clean_digits, formatted_num, cnt_val = alloc_res
+            return f"basha_{clean_digits}", formatted_num, cnt_val or country, None
+        return None
+
+    if zebrasms_client:
+        res = await zebrasms_client.get_number(range_val=range_val)
+        if isinstance(res, dict) and res.get("meta", {}).get("code") == 0:
+            rows = res.get("data", {}).get("rows", []) or []
+            if rows:
+                row = rows[0]
+                num_val = row.get("number")
+                country_val = row.get("country")
+                if num_val:
+                    return num_val, num_val, country_val, None
+    return None
+
+
+async def user_provision_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await enforce_force_join(update, context):
+        return
+
+    query = update.callback_query
+    data = query.data
+    chat_id = query.message.chat_id
+
+    if data.startswith("get_srv_"):
+        await query.answer()
+        selected_service = data.replace("get_srv_", "", 1)
+        all_ranges = await get_live_and_managed_ranges()
+
+        matching_ranges = [r for r in all_ranges if (r.get("display_service") or r["service"]) == selected_service]
+
+        if not matching_ranges:
+            await query.edit_message_text(f"⚠ No ranges found for service `{selected_service}`.", parse_mode="Markdown")
+            return
+
+        seen_keys = set()
+        unique_country_ranges = []
+        for r in matching_ranges:
+            prov = r.get("provider", "zebrasms")
+            c_key = (r.get("country") or "").strip().lower()
+            t_key = (r.get("tag") or "").strip().lower()
+            dedupe_k = (c_key, t_key) if prov == "slvirtual" else c_key
+            if c_key and dedupe_k not in seen_keys:
+                seen_keys.add(dedupe_k)
+                unique_country_ranges.append(r)
+
+        country_buttons = []
+        for r in unique_country_ranges:
+            prov = r.get("provider", "zebrasms")
+            tag_val = (r.get("tag") or "").strip()
+            cb = f"prov_{prov}_{r['range']}_{tag_val}" if prov == "slvirtual" else f"prov_{prov}_{r['range']}"
+            btn_label = f"{r['flag']} {r['country']} ({tag_val})" if (prov == "slvirtual" and tag_val) else f"{r['flag']} {r['country']}"
+            country_buttons.append(InlineKeyboardButton(btn_label, callback_data=cb, style=random_btn_style()))
+
+        keyboard = [country_buttons[i:i + 2] for i in range(0, len(country_buttons), 2)]
+        keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())])
+
+        await query.edit_message_text(
+            f"🛠 *Selected Service:* `{selected_service}`\n\n👇 *Select Country / Active Range to allocate number:*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+        return
+
+    elif data == "back_to_services":
+        await query.answer()
+        all_ranges = await get_live_and_managed_ranges()
+        services = sorted(list(set(
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
+        )))
+        if not services:
+            await query.edit_message_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
+            return
+
+        service_buttons = [
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            for srv in services
+        ]
+        keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
+        await query.edit_message_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+        return
+
+    elif data.startswith("prov_") or data.startswith("change_"):
+        await query.answer()
+        is_change = data.startswith("change_")
+        clean_data = data.replace("change_", "", 1) if is_change else data.replace("prov_", "", 1)
+
+        parts = clean_data.split("_", 2)
+        chosen_provider = parts[0]
+        if chosen_provider == "slvirtual" and len(parts) == 3:
+            selected_range = parts[1]
+            target_tag = parts[2]
+        elif len(parts) == 3:
+            selected_range = f"{parts[1]}_{parts[2]}"
+            target_tag = ""
+        elif len(parts) == 2:
+            selected_range = parts[1]
+            target_tag = ""
+        else:
+            selected_range = parts[0]
+            target_tag = ""
+
+        if is_change:
+            try:
+                await query.message.delete()
+            except Exception as e:
+                logging.error(f"Error deleting old number message: {e}")
+
+        all_ranges = await get_live_and_managed_ranges()
+        matched_item = next(
+            (
+                r for r in all_ranges
+                if r["range"] == selected_range
+                and r.get("provider", "zebrasms") == chosen_provider
+                and (chosen_provider != "slvirtual" or r.get("tag", "") == target_tag)
+            ),
+            next(
+                (r for r in all_ranges if r["range"] == selected_range and r.get("provider", "zebrasms") == chosen_provider),
+                next((r for r in all_ranges if r["range"] == selected_range), {}),
+            ),
+        )
+
+        c_name, flag_icon = auto_detect_country_and_flag(matched_item.get("country", ""), selected_range)
+        stored_tag = (matched_item.get("tag") or target_tag or "").strip()
+        srv_name = matched_item.get("service", "WhatsApp")
+
+        loading_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"⏳ Requesting fresh number for {flag_icon} range `{selected_range}`...",
+            parse_mode="Markdown"
+        )
+
+        allocated_results = []
+        await asyncio.sleep(0.2)
+
+        raw_allocs = list(await asyncio.gather(
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
+            _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ),
+        ))
+        if not any(raw_allocs):
+            await asyncio.sleep(0.3)
+            raw_allocs.append(await _allocate_single_provider_number(
+                provider=chosen_provider,
+                range_val=selected_range,
+                service=srv_name,
+                tag=stored_tag,
+                country=matched_item.get("country", c_name),
+            ))
+        seen_nums = set()
+        for entry in raw_allocs:
+            if entry:
+                alloc_key, num_val, row_country, req_id = entry
+                if num_val and num_val not in seen_nums:
+                    seen_nums.add(num_val)
+                    allocated_results.append((alloc_key, num_val, row_country, req_id))
+
+        if allocated_results:
+            first_entry = allocated_results[0]
+            target_country = first_entry[2] if first_entry[2] else matched_item.get("country", c_name)
+            final_country_name, final_flag = auto_detect_country_and_flag(target_country, first_entry[1])
+
+            rand_fname, rand_lname = generate_random_english_name()
+            number_copy_buttons = []
+
+            for alloc_key, allocated_num, row_country, req_id in allocated_results:
+                if alloc_key and allocated_num:
+                    num_c_name, num_flag = auto_detect_country_and_flag(
+                        row_country if row_country else final_country_name,
+                        allocated_num,
+                    )
+                    active_allocations[alloc_key] = {
+                        "chat_id": chat_id,
+                        "country": num_c_name,
+                        "flag": num_flag,
+                        "number": allocated_num,
+                        "provider": chosen_provider,
+                        "service": matched_item.get("display_service") or matched_item.get("service", "OTP"),
+                        "request_id": req_id if chosen_provider == "mknetwork" else None,
+                        "rental_id": req_id if chosen_provider == "slvirtual" else None,
+                        "first_name": rand_fname,
+                        "tag": stored_tag or "Default",
+                    }
+                    if chosen_provider == "cniprn":
+                        asyncio.create_task(
+                            asyncio.to_thread(sb_mark_allocated, re.sub(r"\D", "", str(allocated_num)), chat_id)
+                        )
+                    elif chosen_provider == "basha":
+                        asyncio.create_task(
+                            asyncio.to_thread(basha_sb_mark_allocated, re.sub(r"\D", "", str(allocated_num)), chat_id)
+                        )
+                    btn_flag = num_flag if (num_flag and num_flag != "🌐") else final_flag
+                    flag_prefix = f"{btn_flag} " if (btn_flag and btn_flag != "🌐") else ""
+                    number_copy_buttons.append(
+                        [InlineKeyboardButton(f"{flag_prefix}{allocated_num}", copy_text=CopyTextButton(text=str(allocated_num)), style=random_btn_style())]
+                    )
+
+            tag_line = f"\n🏷 **Batch Tag:** `{stored_tag}`" if (chosen_provider == "slvirtual" and stored_tag) else ""
+            msg = (
+                f"✅ **Allocated ({len(allocated_results)}x)!**\n\n"
+                f"👤 **First Name:** `{rand_fname}`\n"
+                f"👤 **Last Name:** `{rand_lname}`{tag_line}"
+            )
+
+            change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}" if chosen_provider == "slvirtual" else f"change_{chosen_provider}_{selected_range}"
+            action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
+            safe_ch_url = _sanitize_button_url(CHANNEL_URL)
+            if safe_ch_url:
+                action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
+
+            keyboard_layout = number_copy_buttons + [
+                action_row,
+                [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
+            ]
+            keyboard = InlineKeyboardMarkup(keyboard_layout)
+
+            allocated_msg = await loading_msg.edit_text(msg, parse_mode="Markdown", reply_markup=keyboard)
+
+            asyncio.create_task(
+                auto_delete_allocation_message(
+                    context=context,
+                    chat_id=chat_id,
+                    message_id=allocated_msg.message_id,
+                    alloc_key=first_entry[0]
+                )
+            )
+        else:
+            fallback_keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 Try Again", callback_data=data, style=random_btn_style())],
+                [InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())]
+            ])
+            await loading_msg.edit_text(
+                "❌ **Out of stock or API error hit.** Tap below to try again or choose another service.",
+                parse_mode="Markdown",
+                reply_markup=fallback_keyboard
+            )
+
+    elif data.startswith("refresh_2fa_"):
+        secret = data.replace("refresh_2fa_", "")
+        await query.answer("Refreshing 2FA code...")
+        try:
+            totp = pyotp.TOTP(secret)
+            code = totp.now()
+            remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
+            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
+            await query.edit_message_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
+        except Exception:
+            await query.edit_message_text("❌ Invalid 2FA secret key!")
+
+    elif data.startswith("copy_otp_"):
+        otp_val = data.replace("copy_otp_", "")
+        await query.answer(f"OTP Copied: {otp_val}", show_alert=True)
+
+
+# --- Force-Join System Helpers ---
+
+async def _resolve_active_force_join_targets(bot) -> list[dict]:
+    if FORCE_JOIN_CHATS:
+        return list(FORCE_JOIN_CHATS)
+
+    targets: list[dict] = []
+    seen_cids: set = set()
+
+    if CHANNEL_CHAT_ID:
+        url = CHANNEL_URL if (CHANNEL_URL and CHANNEL_URL != "https://t.me/") else ""
+        title = "Official OTP Channel"
+        if not url:
+            try:
+                chat_obj = await bot.get_chat(CHANNEL_CHAT_ID)
+                title = chat_obj.title or title
+                if getattr(chat_obj, "username", None):
+                    url = f"https://t.me/{chat_obj.username}"
+                elif getattr(chat_obj, "invite_link", None):
+                    url = chat_obj.invite_link
+            except Exception as e:
+                logging.debug(f"Could not resolve CHANNEL_CHAT_ID invite link: {e}")
+        if url:
+            targets.append({"chat_id": CHANNEL_CHAT_ID, "url": url, "title": title})
+            seen_cids.add(CHANNEL_CHAT_ID)
+
+    for gid in await asyncio.to_thread(db_get_all_groups):
+        if not gid or gid in seen_cids:
+            continue
+        try:
+            chat_obj = await bot.get_chat(gid)
+            title = chat_obj.title or "Official Group"
+            url = ""
+            if getattr(chat_obj, "username", None):
+                url = f"https://t.me/{chat_obj.username}"
+            elif getattr(chat_obj, "invite_link", None):
+                url = chat_obj.invite_link
+            else:
+                try:
+                    url = await bot.export_chat_invite_link(gid)
+                except Exception:
+                    url = ""
+            if url:
+                targets.append({"chat_id": gid, "url": url, "title": title})
+                seen_cids.add(gid)
+        except Exception as e:
+            logging.debug(f"Skipping group {gid} in force-join resolution: {e}")
+
+    return targets
+
+
+async def get_missing_force_join_chats(bot, user_id: int) -> list[dict]:
+    if ADMIN_ID != 0 and user_id == ADMIN_ID:
         return []
+
+    targets = await _resolve_active_force_join_targets(bot)
+    if not targets:
+        return []
+
     missing: list[dict] = []
-    for chat_cfg in FORCE_JOIN_CHATS:
-        chat_id = chat_cfg["chat_id"]
+    for item in targets:
+        chat_id = item["chat_id"]
         try:
             member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
             status = getattr(member, "status", "")
-            if status not in FORCE_JOIN_ALLOWED_STATUSES:
-                missing.append(chat_cfg)
+            is_restricted_member = status == "restricted" and bool(getattr(member, "is_member", False))
+            if status not in FORCE_JOIN_ALLOWED_STATUSES and not is_restricted_member:
+                missing.append(item)
+        except (BadRequest, Forbidden) as e:
+            logging.warning(f"[force-join] Membership check failed for chat={chat_id}, user={user_id}: {e}")
+            missing.append(item)
         except Exception as e:
-            logging.warning(f"Force-join check failed for chat {chat_id} and user {user_id}: {e}")
-            missing.append(chat_cfg)
+            logging.error(f"[force-join] Unexpected error checking chat={chat_id}, user={user_id}: {e}")
     return missing
 
 
-def _build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    for idx, ch in enumerate(missing_chats, start=1):
-        safe_url = _sanitize_button_url(ch.get("url"))
-        label = f"📢 Join {ch.get('title') or f'Channel {idx}'}"
-        if safe_url:
-            rows.append([InlineKeyboardButton(label, url=safe_url, style=random_btn_style())])
-    rows.append([InlineKeyboardButton("✅ Joined / Verify", callback_data="verify_force_join", style=random_btn_style())])
+def build_force_join_keyboard(missing_chats: list[dict]) -> InlineKeyboardMarkup:
+    rows = []
+    for item in missing_chats:
+        safe_u = _sanitize_button_url(item.get("url"))
+        if safe_u:
+            rows.append([InlineKeyboardButton(f"📢 Join {item['title']}", url=safe_u, style=random_btn_style())])
+    rows.append([InlineKeyboardButton("✅ I Have Joined / Verify", callback_data="verify_force_join", style=random_btn_style())])
     return InlineKeyboardMarkup(rows)
 
 
-async def ensure_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    if not FORCE_JOIN_CHATS:
-        return True
+async def enforce_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    chat = update.effective_chat
     user = update.effective_user
-    if not user:
-        return True
-    if ADMIN_ID != 0 and user.id == ADMIN_ID:
+    if not chat or not user or chat.type != "private":
         return True
 
-    missing = await _check_force_join_membership(context.bot, user.id)
+    missing = await get_missing_force_join_chats(context.bot, user.id)
     if not missing:
         return True
 
-    text = (
-        "🔒 **Access Restricted — Join Required First!**\n\n"
-        "Please join all required channels/groups below, then tap **✅ Joined / Verify** to continue."
+    prompt_text = (
+        "🔒 **Access Locked — Join Required Channels & Groups**\n\n"
+        "You must join all available channels and groups below before using this bot.\n\n"
+        "👇 *Tap each button to join, then tap* **✅ I Have Joined / Verify**:"
     )
-    markup = _build_force_join_keyboard(missing)
+    kb = build_force_join_keyboard(missing)
+
     if update.callback_query:
+        await update.callback_query.answer("⚠️ Please join all required channels & groups first!", show_alert=True)
         try:
-            await update.callback_query.answer("Please join all required channels/groups first.", show_alert=True)
+            await update.callback_query.message.edit_text(
+                prompt_text,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
         except Exception:
-            pass
-        if update.callback_query.message:
-            try:
-                await update.callback_query.message.reply_text(text, parse_mode="Markdown", reply_markup=markup)
-            except Exception:
-                pass
+            await context.bot.send_message(
+                chat_id=chat.id,
+                text=prompt_text,
+                parse_mode="Markdown",
+                reply_markup=kb,
+            )
     elif update.message:
-        await update.message.reply_text(text, parse_mode="Markdown", reply_markup=markup)
+        await update.message.reply_text(
+            prompt_text,
+            parse_mode="Markdown",
+            reply_markup=kb,
+        )
     return False
 
 
 async def verify_force_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     user = query.from_user
-    if not user:
-        await query.answer()
-        return
-
-    missing = await _check_force_join_membership(context.bot, user.id)
+    missing = await get_missing_force_join_chats(context.bot, user.id)
     if missing:
-        await query.answer("❌ You haven't joined all required channels/groups yet!", show_alert=True)
+        await query.answer("❌ You still haven't joined all required channels & groups!", show_alert=True)
+        prompt_text = (
+            "🔒 **Access Locked — Join Required Channels & Groups**\n\n"
+            "You still need to join the remaining channels/groups below:\n\n"
+            "👇 *Join them all, then tap* **✅ I Have Joined / Verify**:"
+        )
         try:
-            await query.edit_message_reply_markup(reply_markup=_build_force_join_keyboard(missing))
+            await query.message.edit_text(
+                prompt_text,
+                parse_mode="Markdown",
+                reply_markup=build_force_join_keyboard(missing),
+            )
         except Exception:
             pass
         return
 
     await query.answer("✅ Verified! Welcome!", show_alert=False)
+    user_name = user.first_name or "User"
+    asyncio.create_task(asyncio.to_thread(db_add_user, user.id))
     try:
         await query.message.delete()
     except Exception:
         pass
-    await start_command(update, context)
-
-
-_cached_bot_username: str | None = None
-
-
-async def get_cached_bot_username(bot) -> str:
-    global _cached_bot_username
-    if _cached_bot_username:
-        return _cached_bot_username
-    try:
-        me = await bot.get_me()
-        if me and me.username:
-            _cached_bot_username = me.username.lstrip("@")
-            return _cached_bot_username
-    except Exception as e:
-        logging.debug(f"Could not resolve bot username via get_me: {e}")
-    return ""
+    welcome_msg = (
+        f"✅ **Verification Successful!**\n\n"
+        f"👋 *ANU PREMIUM OTP BOT*\n\n"
+        f"Welcome, *{user_name}*! 👋\n\n"
+        f"Need help or want to add a working number? Contact support: {SUPPORT_USERNAME}"
+    )
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text=welcome_msg,
+        parse_mode="Markdown",
+        reply_markup=get_main_keyboard(),
+    )
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
+    user_id = update.effective_user.id
+    user_name = update.effective_user.first_name or "User"
+    asyncio.create_task(asyncio.to_thread(db_add_user, user_id))
+
+    if not await enforce_force_join(update, context):
+        return
+
+    welcome_msg = (
+        f"👋 *ANU PREMIUM OTP BOT*\n\n"
+        f"Welcome, *{user_name}*! 👋\n\n"
+        f"Need help or want to add a working number? Contact support: {SUPPORT_USERNAME}"
+    )
+    await update.message.reply_text(welcome_msg, parse_mode="Markdown", reply_markup=get_main_keyboard())
+
+
+async def handle_group_chat_tracking(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat = update.effective_chat
     if chat and chat.type in ("group", "supergroup"):
-        await asyncio.to_thread(db_add_group, chat.id)
-    if user:
-        await asyncio.to_thread(db_add_user, user.id)
-    if not await ensure_force_join(update, context):
-        return
-
-    first_name = html.escape(user.first_name or "User") if user else "User"
-    bot_username = await get_cached_bot_username(context.bot)
-    bot_handle = f"@{bot_username}" if bot_username else "this bot"
-    safe_bot_handle = html.escape(bot_handle)
-    safe_support = html.escape(SUPPORT_USERNAME)
-
-    welcome_text = (
-        f"👋 <b>Welcome, {first_name}!</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"⚡ <b>{safe_bot_handle}</b> — Instant Number &amp; OTP Delivery\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"🔹 <b>How to get started:</b>\n"
-        f"  1️⃣ Tap <b>📱 Get Number</b> below\n"
-        f"  2️⃣ Choose your <b>Service</b> &amp; <b>Country Range</b>\n"
-        f"  3️⃣ Receive live OTPs directly in DM &amp; channel\n\n"
-        f"🛠 <b>Quick Controls:</b>\n"
-        f"  • <b>📱 Get Number</b> — Request an active number\n"
-        f"  • <b>⚡ Active Engine ⚡</b> — View active allocations\n"
-        f"  • <b>🌐 Live Feed</b> — Live OTP updates\n"
-        f"  • <b>🔐 2FA Online</b> — Generate 2FA codes\n"
-        f"  • <b>🎁 Referrals</b> &amp; <b>🎧 Support Hub</b>\n\n"
-        f"💬 Need help? Contact {safe_support}"
-    )
-
-    inline_rows = []
-    if bot_username:
-        inline_rows.append([
-            InlineKeyboardButton("🚀 Get Number Now", url=f"https://t.me/{bot_username}", style=random_btn_style())
-        ])
-    support_handle = SUPPORT_USERNAME.lstrip("@")
-    if support_handle:
-        inline_rows.append([
-            InlineKeyboardButton("💬 Support", url=f"https://t.me/{support_handle}", style=random_btn_style())
-        ])
-    inline_markup = InlineKeyboardMarkup(inline_rows) if inline_rows else None
-
-    target_msg = update.message or (update.callback_query.message if update.callback_query else None)
-    if target_msg:
-        await target_msg.reply_text(
-            welcome_text,
-            parse_mode="HTML",
-            reply_markup=get_main_keyboard(),
-        )
-        if inline_markup:
-            await target_msg.reply_text(
-                "⚡ <b>Quick Shortcuts:</b>",
-                parse_mode="HTML",
-                reply_markup=inline_markup,
-            )
-
-
-async def show_services_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await ensure_force_join(update, context):
-        return
-    ranges = await get_live_and_managed_ranges()
-    if not ranges:
-        await update.message.reply_text("⚠️ **No active service ranges available right now.**", parse_mode="Markdown")
-        return
-
-    services_map: dict[str, str] = {}
-    for r in ranges:
-        srv = (r.get("service") or "").strip()
-        disp_srv = (r.get("display_service") or srv).strip()
-        if srv and disp_srv and disp_srv not in services_map:
-            services_map[disp_srv] = srv
-
-    keyboard = []
-    row = []
-    for idx, (disp_srv, _base_srv) in enumerate(services_map.items()):
-        row.append(InlineKeyboardButton(f"📱 {disp_srv}", callback_data=f"srv_{idx}", style=random_btn_style()))
-        if len(row) == 2:
-            keyboard.append(row)
-            row = []
-    if row:
-        keyboard.append(row)
-
-    (context.user_data if isinstance(context.user_data, dict) else {})["service_menu_map"] = services_map
-
-    await update.message.reply_text(
-        "👇 *Select a service to view available ranges:*",
-        parse_mode="Markdown",
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
-
-
-async def service_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not await ensure_force_join(update, context):
-        return
-    await query.answer()
-
-    data = query.data
-    srv_idx_str = data.replace("srv_", "", 1)
-    ud = context.user_data if isinstance(context.user_data, dict) else {}
-    srv_map = ud.get("service_menu_map") or {}
-
-    selected_disp_srv = srv_map.get(srv_idx_str)
-    ranges = await get_live_and_managed_ranges()
-
-    if not selected_disp_srv:
-        services_list = []
-        for r in ranges:
-            d_s = (r.get("display_service") or r.get("service") or "").strip()
-            if d_s and d_s not in services_list:
-                services_list.append(d_s)
-        if srv_idx_str.isdigit() and int(srv_idx_str) < len(services_list):
-            selected_disp_srv = services_list[int(srv_idx_str)]
-        else:
-            selected_disp_srv = srv_idx_str
-
-    matching_ranges = [
-        r for r in ranges
-        if (r.get("display_service") or r.get("service") or "").strip() == selected_disp_srv
-    ]
-
-    if not matching_ranges:
-        await query.edit_message_text("⚠️ **No ranges available for this service right now.**", parse_mode="Markdown")
-        return
-
-    keyboard = []
-    country_range_map = ud.setdefault("country_range_map", {})
-    for idx, r in enumerate(matching_ranges):
-        key = f"rng_{srv_idx_str}_{idx}"
-        country_range_map[key] = r
-        tag_label = f" [{r['tag']}]" if r.get("tag") else ""
-        btn_text = f"{r.get('flag', '🌐')} {r['country']} ({r['range']}){tag_label}"
-        keyboard.append([InlineKeyboardButton(btn_text, callback_data=key, style=random_btn_style())])
-
-    keyboard.append([InlineKeyboardButton("🔙 Back to Services", callback_data="back_to_services", style=random_btn_style())])
-
-    await query.edit_message_text(
-        f"🌍 *Available ranges for {selected_disp_srv}:*\n\n👇 *Select a range to request a number:*",
-        parse_mode="Markdown",
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
-
-
-async def back_to_services_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not await ensure_force_join(update, context):
-        return
-    await query.answer()
-
-    ranges = await get_live_and_managed_ranges()
-    services_map: dict[str, str] = {}
-    for r in ranges:
-        srv = (r.get("service") or "").strip()
-        disp_srv = (r.get("display_service") or srv).strip()
-        if srv and disp_srv and disp_srv not in services_map:
-            services_map[disp_srv] = srv
-
-    keyboard = []
-    row = []
-    for idx, (disp_srv, _base_srv) in enumerate(services_map.items()):
-        row.append(InlineKeyboardButton(f"📱 {disp_srv}", callback_data=f"srv_{idx}", style=random_btn_style()))
-        if len(row) == 2:
-            keyboard.append(row)
-            row = []
-    if row:
-        keyboard.append(row)
-
-    (context.user_data if isinstance(context.user_data, dict) else {})["service_menu_map"] = services_map
-
-    await query.edit_message_text(
-        "👇 *Select a service to view available ranges:*",
-        parse_mode="Markdown",
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
-
-
-async def _allocate_number_for_range_entry(
-    bot,
-    chat_id: int,
-    context: ContextTypes.DEFAULT_TYPE,
-    range_entry: dict,
-    status_message=None,
-    fallback_reply_chat_id: int | None = None,
-):
-    provider = (range_entry.get("provider") or "zebrasms").strip().lower()
-    range_val = (range_entry.get("range") or "").strip()
-    country_name = (range_entry.get("country") or "Unknown").strip()
-    flag_icon = (range_entry.get("flag") or "🌐").strip()
-    tag_val = (range_entry.get("tag") or "").strip()
-    service_val = (range_entry.get("service") or "OTP").strip()
-
-    async def _update_status(txt: str, markup=None):
-        if status_message:
-            try:
-                await status_message.edit_text(txt, parse_mode="Markdown", reply_markup=markup)
-                return
-            except Exception:
-                pass
-        target_cid = fallback_reply_chat_id or chat_id
-        await bot.send_message(chat_id=target_cid, text=txt, parse_mode="Markdown", reply_markup=markup)
-
-    number = None
-    request_id = None
-    rental_id = None
-    first_name = ""
-
-    if provider == "basha":
-        if not BASHA_TOKEN:
-            await _update_status("⚠️ **Basha is not configured** (`BASHA_TOKEN` missing).", parse_mode="Markdown")
-            return
-        alloc_res = await asyncio.to_thread(
-            basha_allocate_number_sync,
-            service_val,
-            country_name,
-            chat_id,
-        )
-        if not alloc_res:
-            await _update_status(
-                f"❌ **No available Basha numbers for `{service_val}` ({country_name}).**\n\nPlease try again later.",
-            )
-            return
-        _clean_d, formatted_n, resolved_cntry = alloc_res
-        number = formatted_n
-        country_name, flag_icon = auto_detect_country_and_flag(resolved_cntry, number)
-
-    elif provider == "cniprn":
-        alloc_res = await asyncio.to_thread(
-            cniprn_allocate_number_sync,
-            service_val,
-            country_name,
-            chat_id,
-        )
-        if not alloc_res:
-            await _update_status(
-                f"❌ **No available CNIPRN numbers for `{service_val}` ({country_name}).**\n\nPlease try again later.",
-            )
-            return
-        _clean_d, formatted_n, resolved_cntry = alloc_res
-        number = formatted_n
-        country_name, flag_icon = auto_detect_country_and_flag(resolved_cntry, number)
-
-    elif provider == "axmir":
-        if not axmir_client:
-            await _update_status("⚠️ **Axmir SMS is not configured** (`AXMIR_API_KEY` missing).")
-            return
-        ax_res = await axmir_client.get_number(range_val)
-        if isinstance(ax_res, dict) and str(ax_res.get("status") or "").lower() == "success":
-            raw_num = str(ax_res.get("number") or "").strip()
-            digits = re.sub(r"\D", "", raw_num)
-            if digits:
-                number = f"+{digits}"
-        else:
-            err_msg = ax_res.get("message") if isinstance(ax_res, dict) else "No number returned"
-            await _update_status(f"❌ **Failed to get number from Axmir SMS:** `{err_msg}`")
-            return
-
-    elif provider == "slvirtual":
-        if not slv_client:
-            await _update_status("⚠️ **SL Virtual is not configured** (`SLV_API_KEY` missing).")
-            return
-        slv_res = await slv_client.get_number(
-            range_val=range_val,
-            service=service_val or "WhatsApp",
-            tag=tag_val or None,
-        )
-        if isinstance(slv_res, dict) and slv_res.get("status") == "success":
-            data_obj = slv_res.get("data") or {}
-            raw_num = str(data_obj.get("phoneNumber") or "").strip()
-            rental_id = data_obj.get("rentalId")
-            if raw_num:
-                digits = re.sub(r"\D", "", raw_num)
-                number = f"+{digits}" if digits else raw_num
-        else:
-            err_msg = slv_res.get("message") if isinstance(slv_res, dict) else "No number returned"
-            await _update_status(f"❌ **Failed to rent number from SL Virtual:** `{err_msg}`")
-            return
-
-    elif provider == "zenex":
-        if not zenex_client:
-            await _update_status("⚠️ **Zenex is not configured** (`ZENEX_API_KEY` missing).")
-            return
-        zx_res = await zenex_client.get_number(range_val=range_val)
-        if isinstance(zx_res, dict) and (zx_res.get("success") is True or zx_res.get("meta", {}).get("code") == 200):
-            data_obj = zx_res.get("data") or {}
-            raw_num = str(data_obj.get("number") or "").strip()
-            if raw_num:
-                digits = re.sub(r"\D", "", raw_num)
-                number = f"+{digits}" if digits else raw_num
-        else:
-            err_msg = zx_res.get("message") if isinstance(zx_res, dict) else "No number returned"
-            await _update_status(f"❌ **Failed to get number from Zenex:** `{err_msg}`")
-            return
-
-    elif provider == "mknetwork":
-        if not mknetwork_client:
-            await _update_status("⚠️ **MK Network is not configured** (`MKNETWORK_API_KEY` missing).")
-            return
-        mk_res = await mknetwork_client.get_number(range_val=range_val)
-        mk_code = mk_res.get("meta", {}).get("code") if isinstance(mk_res, dict) else None
-        if isinstance(mk_res, dict) and mk_code in (200, 0):
-            data_obj = mk_res.get("data") if isinstance(mk_res.get("data"), dict) else mk_res
-            raw_num = str(data_obj.get("number") or data_obj.get("full_number") or "").strip()
-            request_id = data_obj.get("request_id") or data_obj.get("id")
-            if raw_num:
-                digits = re.sub(r"\D", "", raw_num)
-                number = f"+{digits}" if digits else raw_num
-        else:
-            err_msg = mk_res.get("message") if isinstance(mk_res, dict) else "No number returned"
-            await _update_status(f"❌ **Failed to get number from MK Network:** `{err_msg}`")
-            return
-
-    else:
-        if not zebrasms_client:
-            await _update_status("⚠️ **ZebraSMS is not configured** (`ZEBRASMS_API_KEY` missing).")
-            return
-        z_res = await zebrasms_client.get_number(range_val=range_val)
-        if isinstance(z_res, dict) and z_res.get("meta", {}).get("code") == 0:
-            data_obj = z_res.get("data") or {}
-            raw_num = str(data_obj.get("number") or "").strip()
-            if raw_num:
-                digits = re.sub(r"\D", "", raw_num)
-                number = f"+{digits}" if digits else raw_num
-        else:
-            err_msg = (
-                (z_res.get("meta") or {}).get("error")
-                or z_res.get("message")
-                or "No number returned"
-                if isinstance(z_res, dict)
-                else "No number returned"
-            )
-            await _update_status(f"❌ **Failed to get number from ZebraSMS:** `{err_msg}`")
-            return
-
-    if not number:
-        await _update_status("❌ **No number returned for this range right now. Please try another range.**")
-        return
-
-    first_name, _ = generate_random_english_name()
-    country_name, resolved_flag = auto_detect_country_and_flag(country_name, number)
-    if not flag_icon or flag_icon == "🌐":
-        flag_icon = resolved_flag
-
-    clean_digits = re.sub(r"\D", "", number)
-    alloc_key = f"{chat_id}_{clean_digits}_{provider}"
-
-    active_allocations[alloc_key] = {
-        "chat_id": chat_id,
-        "country": country_name,
-        "flag": flag_icon,
-        "number": number,
-        "provider": provider,
-        "service": service_val,
-        "request_id": request_id,
-        "rental_id": rental_id,
-        "first_name": first_name,
-        "tag": tag_val,
-    }
-
-    alloc_msg_text = (
-        f"📱 *Number Assigned:* `{number}`\n"
-        f"🌍 *Country:* {flag_icon} *{country_name}*\n"
-        f"📌 *Service:* `{service_val}`\n"
-        f"⏳ *Waiting for incoming OTP (auto-expires in 15m)...*"
-    )
-    copy_num_keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"📋 Copy {number}", copy_text=CopyTextButton(text=str(number)), style=random_btn_style())]
-    ])
-
-    await _update_status(alloc_msg_text, markup=copy_num_keyboard)
-    if status_message and getattr(status_message, "message_id", None):
-        task = asyncio.create_task(
-            auto_delete_allocation_message(context, chat_id, status_message.message_id, alloc_key)
-        )
-        active_worker_tasks[alloc_key] = task
-
-
-async def range_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not await ensure_force_join(update, context):
-        return
-    await query.answer()
-
-    data = query.data
-    ud = context.user_data if isinstance(context.user_data, dict) else {}
-    rng_map = ud.get("country_range_map") or {}
-    range_entry = rng_map.get(data)
-
-    if not range_entry:
-        await query.edit_message_text("⚠️ **Range expired or invalid. Tap 📱 Get Number again.**", parse_mode="Markdown")
-        return
-
-    chat_id = query.message.chat_id if query.message else query.from_user.id
-    await _allocate_number_for_range_entry(
-        bot=context.bot,
-        chat_id=chat_id,
-        context=context,
-        range_entry=range_entry,
-        status_message=query.message,
-        fallback_reply_chat_id=query.from_user.id,
-    )
-
-
-async def quick_get_number_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    if not await ensure_force_join(update, context):
-        return
-    await query.answer()
-
-    raw_cb = query.data or ""
-    rest = raw_cb.replace("prov_", "", 1)
-    parts = rest.split("_")
-    provider = parts[0] if parts else "zebrasms"
-    range_val = parts[1] if len(parts) > 1 else ""
-    tag_val = parts[2] if len(parts) > 2 else ""
-
-    c_name, flg = auto_detect_country_and_flag("", range_val)
-    entry = {
-        "service": "OTP",
-        "country": c_name,
-        "flag": flg,
-        "range": range_val,
-        "tag": tag_val,
-        "provider": provider,
-    }
-    target_uid = query.from_user.id
-    try:
-        status_m = await context.bot.send_message(
-            chat_id=target_uid,
-            text=f"⏳ *Requesting number for range `{range_val}`...*",
-            parse_mode="Markdown",
-        )
-    except Exception:
-        await query.answer("Please start the bot in DM first so I can send your number!", show_alert=True)
-        return
-
-    await _allocate_number_for_range_entry(
-        bot=context.bot,
-        chat_id=target_uid,
-        context=context,
-        range_entry=entry,
-        status_message=status_m,
-        fallback_reply_chat_id=target_uid,
-    )
-
-
-async def show_active_engine(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    user_allocs = [v for v in active_allocations.values() if v.get("chat_id") == user_id]
-    if not user_allocs:
-        await update.message.reply_text("⚡ *No active numbers assigned to you right now.*", parse_mode="Markdown")
-        return
-
-    lines = ["⚡ *Your Active Numbers:*\n"]
-    for item in user_allocs:
-        lines.append(
-            f"• {item.get('flag', '🌐')} `{item.get('number')}` — *{item.get('country')}* (`{item.get('service')}`)"
-        )
-    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
-
-
-async def show_live_feed_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    safe_ch = _sanitize_button_url(CHANNEL_URL)
-    if safe_ch and safe_ch != "https://t.me/":
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📢 Open Live OTP Channel", url=safe_ch, style=random_btn_style())]
-        ])
-        await update.message.reply_text(
-            "🌐 *Live OTP updates are posted in our channel below:*",
-            parse_mode="Markdown",
-            reply_markup=kb,
-        )
-    else:
-        await update.message.reply_text("🌐 *Live OTP updates are active.*", parse_mode="Markdown")
-
-
-async def show_referrals_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    bot_username = await get_cached_bot_username(context.bot)
-    uid = update.effective_user.id
-    ref_link = f"https://t.me/{bot_username}?start={uid}" if bot_username else f"ID: `{uid}`"
-    await update.message.reply_text(
-        f"🎁 *Your Referral Link:*\n`{ref_link}`",
-        parse_mode="Markdown",
-    )
-
-
-async def show_2fa_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
-    await update.message.reply_text(
-        "🔐 *Send your Base32 2FA secret key to generate a 6-digit code:*",
-        parse_mode="Markdown",
-    )
-
-
-async def show_support_hub(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    support_handle = SUPPORT_USERNAME.lstrip("@")
-    kb = None
-    if support_handle:
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💬 Contact Support", url=f"https://t.me/{support_handle}", style=random_btn_style())]
-        ])
-    await update.message.reply_text(
-        f"🎧 *Support Hub:* {SUPPORT_USERNAME}",
-        parse_mode="Markdown",
-        reply_markup=kb,
-    )
+        asyncio.create_task(asyncio.to_thread(db_add_group, chat.id))
 
 
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5176,548 +5125,257 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     if not msg:
         return
 
-    chat = update.effective_chat
-    if chat and chat.type in ("group", "supergroup"):
-        await asyncio.to_thread(db_add_group, chat.id)
-
-    user = update.effective_user
-    if user:
-        await asyncio.to_thread(db_add_user, user.id)
-
     if await handle_cniprn_upload_flow(update, context):
         return
+
     if await handle_basha_upload_flow(update, context):
         return
 
-    ud = context.user_data if isinstance(context.user_data, dict) else {}
-    text = (msg.text or "").strip()
+    chat = update.effective_chat
+    user_chat_id = chat.id
+    if chat and chat.type in ("group", "supergroup"):
+        asyncio.create_task(asyncio.to_thread(db_add_group, chat.id))
+    else:
+        asyncio.create_task(asyncio.to_thread(db_add_user, user_chat_id))
+        if not await enforce_force_join(update, context):
+            return
 
-    # Admin waiting for broadcast message
-    if ud.get("waiting_for_broadcast") and (ADMIN_ID == 0 or (user and user.id == ADMIN_ID)):
-        ud["waiting_for_broadcast"] = False
-        all_users = await asyncio.to_thread(db_get_all_users)
-        sent = 0
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_broadcast"):
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
+        all_users = await asyncio.to_thread(db_get_all_users) or [user_chat_id]
+        status_msg = await msg.reply_text(f"⏳ Sending broadcast to {len(all_users)} users...")
+
+        success, failed = 0, 0
+        header = "📢 ANNOUNCEMENT 📢\n\n"
+
         for uid in all_users:
-            if await _safe_send_broadcast_message(context.bot, uid, text, parse_mode="Markdown"):
-                sent += 1
-            await asyncio.sleep(0.03)
-        await msg.reply_text(f"✅ **Broadcast completed:** Sent to `{sent}` users.", parse_mode="Markdown")
+            try:
+                if msg.text:
+                    orig_entities = list(msg.entities or ())
+                    shifted_entities = [
+                        e for e in (
+                            type(ent)(
+                                offset=ent.offset + len(header),
+                                length=ent.length,
+                                type=ent.type,
+                                url=ent.url,
+                                user=ent.user,
+                                language=ent.language,
+                                custom_emoji_id=ent.custom_emoji_id,
+                            )
+                            for ent in orig_entities
+                        )
+                    ]
+                    await context.bot.send_message(
+                        chat_id=uid,
+                        text=f"{header}{msg.text}",
+                        entities=shifted_entities,
+                        reply_markup=msg.reply_markup,
+                    )
+                else:
+                    await msg.copy(
+                        chat_id=uid,
+                        caption=f"{header}{msg.caption}" if msg.caption else None,
+                        caption_entities=(
+                            [
+                                type(ent)(
+                                    offset=ent.offset + len(header),
+                                    length=ent.length,
+                                    type=ent.type,
+                                    url=ent.url,
+                                    user=ent.user,
+                                    language=ent.language,
+                                    custom_emoji_id=ent.custom_emoji_id,
+                                )
+                                for ent in (msg.caption_entities or ())
+                            ]
+                            if msg.caption
+                            else None
+                        ),
+                        reply_markup=msg.reply_markup,
+                    )
+                success += 1
+            except Exception as e:
+                logging.error(f"Broadcast failed for user {uid}: {e}")
+                failed += 1
+
+        await status_msg.edit_text(
+            f"✅ **Broadcast Completed!**\nSuccessful: `{success}`\n❌ Failed: `{failed}`",
+            parse_mode="Markdown",
+        )
         return
 
-    # Admin waiting for range configuration string
-    waiting_prov = ud.get("waiting_for_range")
-    if waiting_prov and (ADMIN_ID == 0 or (user and user.id == ADMIN_ID)):
-        ud["waiting_for_range"] = None
-        parts = [p.strip() for p in text.split("|")]
-        if len(parts) < 3:
-            await msg.reply_text(
-                "⚠️ **Invalid format.** Use `Service | Country | Range` (or `Service | Country | Range | Tag` for SL Virtual).",
-                parse_mode="Markdown",
-            )
-            return
-        srv_p, cnt_p, rng_p = parts[0], parts[1], parts[2]
-        tag_p = parts[3] if len(parts) > 3 else ""
-        resolved_c, resolved_f = auto_detect_country_and_flag(cnt_p, rng_p)
-        ok = await asyncio.to_thread(db_add_managed_range, srv_p, resolved_c, resolved_f, rng_p, waiting_prov, tag_p)
+    text = msg.text.strip() if msg.text else ""
+
+    menu_buttons = ("Get Number", "Active Engine", "Live Feed", "Referrals", "My Profile", "2FA Online", "Support Hub")
+    if any(btn in text for btn in menu_buttons):
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
+
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_2fa"):
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = False
+        secret_key = text.strip().replace(" ", "")
+        try:
+            totp = pyotp.TOTP(secret_key)
+            code = totp.now()
+            remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
+            refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret_key}", style=random_btn_style())]])
+            await msg.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
+        except Exception:
+            await msg.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
+        return
+
+    if (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range"):
+        prov = (context.user_data if isinstance(context.user_data, dict) else {}).get("waiting_for_range")
+
+        if prov == "slvirtual":
+            if text.count("|") not in (2, 3):
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range | Tag`", parse_mode="Markdown")
+                return
+            parts = [p.strip() for p in text.split("|")]
+            service = parts[0].upper()
+            country = parts[1]
+            range_val = re.sub(r"\s+", "", parts[2])
+            tag_val = parts[3] if len(parts) == 4 else ""
+        else:
+            if text.count("|") != 2:
+                await msg.reply_text("⚠️ **Format Error!** Use: `Service | Country | Range`", parse_mode="Markdown")
+                return
+            parts = [p.strip() for p in text.split("|")]
+            service = parts[0]
+            country = parts[1]
+            range_val = re.sub(r"\s+", "", parts[2])
+            tag_val = ""
+
+        c_name, detected_flag = auto_detect_country_and_flag(country, range_val)
+
+        saved_ok = await asyncio.to_thread(
+            db_add_managed_range,
+            service,
+            c_name,
+            detected_flag,
+            range_val,
+            prov,
+            tag_val,
+        )
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
         invalidate_liveaccess_cache()
-        if ok:
+        await get_live_and_managed_ranges(force_refresh=True)
+
+        if saved_ok:
+            tag_info = f"\n🏷 Tag: `{tag_val or 'None'}`" if prov == "slvirtual" else ""
             await msg.reply_text(
-                f"✅ **Added range for {_format_provider_label(waiting_prov)}:**\n"
-                f"📌 Service: `{srv_p}`\n🌍 Country: {resolved_f} `{resolved_c}`\n🔢 Range: `{rng_p}`",
+                f"✅ **Successfully saved range!**\n📌 Service: `{service}`\n{detected_flag} Country: `{c_name}`\n🔢 Range: `{range_val}`{tag_info}",
                 parse_mode="Markdown",
+                reply_markup=get_main_keyboard(),
             )
         else:
-            await msg.reply_text("❌ **Failed to save range to database.**", parse_mode="Markdown")
-        return
-
-    # 2FA TOTP code generator
-    if ud.get("waiting_for_2fa"):
-        ud["waiting_for_2fa"] = False
-        secret_clean = re.sub(r"\s+", "", text).upper()
-        try:
-            totp = pyotp.TOTP(secret_clean)
-            code_now = totp.now()
             await msg.reply_text(
-                f"🔐 *2FA Code:* `{code_now}`",
+                "❌ **Failed to save range to database.** Check Supabase configuration or logs.",
                 parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton(f"📋 Copy {code_now}", copy_text=CopyTextButton(text=str(code_now)), style=random_btn_style())]
-                ]),
+                reply_markup=get_main_keyboard(),
             )
-        except Exception:
-            await msg.reply_text("❌ *Invalid Base32 secret key.*", parse_mode="Markdown")
         return
 
-    if not await ensure_force_join(update, context):
-        return
+    if "Get Number" in text:
+        all_ranges = await get_live_and_managed_ranges()
+        services = sorted(list(set(
+            r.get("display_service") or r["service"] for r in all_ranges if r.get("from_db") or is_allowed_social_sender(r.get("display_service") or r["service"])
+        )))
+        if not services:
+            await msg.reply_text("⚠ No active social media ranges available right now.", parse_mode="Markdown")
+            return
 
-    if text == "📱 Get Number":
-        await show_services_menu(update, context)
-    elif text == "⚡ Active Engine ⚡":
-        await show_active_engine(update, context)
-    elif text == "🌐 Live Feed":
-        await show_live_feed_info(update, context)
-    elif text == "🎁 Referrals":
-        await show_referrals_info(update, context)
-    elif text == "🔐 2FA Online":
-        await show_2fa_prompt(update, context)
-    elif text == "🎧 Support Hub":
-        await show_support_hub(update, context)
+        service_buttons = [
+            InlineKeyboardButton(f"{srv}", callback_data=f"get_srv_{srv}", style=random_btn_style())
+            for srv in services
+        ]
+        keyboard = [service_buttons[i:i + 2] for i in range(0, len(service_buttons), 2)]
+        await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif "Active Engine" in text:
+        await msg.reply_text("⚡ Active delivery engines are online and ready.", parse_mode="Markdown")
+
+    elif "Live Feed" in text:
+        await msg.reply_text("📭 Live feed monitor active.", parse_mode="Markdown")
+
+    elif "Referrals" in text:
+        bot_username = (await context.bot.get_me()).username
+        await msg.reply_text(f"🎁 **Referral Link:**\n🔗 `https://t.me/{bot_username}?start={user_chat_id}`", parse_mode="Markdown")
+
+    elif "My Profile" in text:
+        user_nums = [info.get("number") for n, info in active_allocations.items() if info["chat_id"] == user_chat_id]
+        nums_text = "\n".join([f"• `{num}`" for num in user_nums]) if user_nums else "None"
+        await msg.reply_text(f"👤 **User Profile**\n\n🆔 ID: `{user_chat_id}`\n📱 Active Numbers:\n{nums_text}", parse_mode="Markdown")
+
+    elif "2FA Online" in text:
+        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
+        await msg.reply_text("🔐 **Send your 2FA Secret Key below:**", parse_mode="Markdown")
+
+    elif "Support Hub" in text:
+        await msg.reply_text(f"🎧 **Support Hub**\n\nContact support agent directly {SUPPORT_USERNAME}", parse_mode="Markdown")
+
+
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if isinstance(context.error, Exception) and "Conflict" in str(context.error):
+        logging.warning("Telegram getUpdates conflict detected. Ensure only one bot instance is running.")
+        return
+    if isinstance(context.error, BadRequest) and "url" in str(context.error).lower():
+        logging.warning(f"Invalid inline button URL skipped: {context.error}")
+        return
+    logging.error("Unhandled exception while handling update:", exc_info=context.error)
+
+
+_cached_bot_username: str | None = None
+
+
+async def get_cached_bot_username(bot) -> str:
+    global _cached_bot_username
+    if not _cached_bot_username:
+        me = await bot.get_me()
+        _cached_bot_username = (me.username or "").lstrip("@")
+    return _cached_bot_username
+
+
+async def _start_background_workers(application) -> None:
+    await asyncio.sleep(1.0)
+    await get_cached_bot_username(application.bot)
+    application.create_task(dispatch_consumer_loop(application))
+    application.create_task(global_zebrasms_poller(application))
+    application.create_task(global_mknetwork_poller(application))
+    application.create_task(global_zenex_poller(application))
+    application.create_task(global_slv_poller(application))
+    application.create_task(global_axmir_poller(application))
+    application.create_task(global_cniprn_poller(application))
+    application.create_task(global_basha_poller(application))
+    application.create_task(fake_sms_generator_loop(application))
+    application.create_task(liveaccess_auto_refresh_loop())
 
 
 async def post_init(application):
-    asyncio.create_task(dispatch_consumer_loop(application))
-    asyncio.create_task(global_zebrasms_poller(application))
-    asyncio.create_task(global_mknetwork_poller(application))
-    asyncio.create_task(global_zenex_poller(application))
-    asyncio.create_task(global_slv_poller(application))
-    asyncio.create_task(global_axmir_poller(application))
-    asyncio.create_task(global_cniprn_poller(application))
-    asyncio.create_task(global_basha_poller(application))
-    asyncio.create_task(fake_sms_generator_loop(application))
-    asyncio.create_task(liveaccess_auto_refresh_loop())
+    asyncio.create_task(_start_background_workers(application))
 
 
-# --- Integrated Facebook Cookie & Excel Module (from get_cookies_2.py) ---
-BTN_GET_KEYBOARD = "Get Keyboard"
-BTN_GET_FILE = "Get File"
-BTN_SAVE_PASSWORD = "Save Password"
-BTN_USE_SAVED_PW = "Use Saved Password"
-BTN_CLEAR_PW = "Clear Saved Password"
-
-COOKIE_MAIN_KEYBOARD = ReplyKeyboardMarkup(
-    [
-        [BTN_GET_KEYBOARD, BTN_GET_FILE],
-        [BTN_SAVE_PASSWORD, BTN_CLEAR_PW],
-    ],
-    resize_keyboard=True,
-)
-
-ASK_LOGIN, ASK_PASSWORD, ASK_NEW_SAVED_PW = range(3)
-
-EXPORT_DIR = Path("saved_cookies")
-EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-
-MOBILE_UA = (
-    "Mozilla/5.0 (Linux; Android 14; SM-A165F) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/130.0.0.0 Mobile Safari/537.36"
-)
-
-COOKIE_ORDER = ["datr", "sb", "ps_l", "ps_n", "m_pixel_ratio", "wd", "c_user", "fr", "xs"]
-
-
-def format_cookie_string(cookies: list[dict]) -> str:
-    cookie_map = {c["name"]: c["value"] for c in cookies}
-    merged = {
-        "ps_l": "1",
-        "ps_n": "1",
-        "m_pixel_ratio": "2.8125",
-        "wd": "384x832",
-        **cookie_map,
-    }
-    ordered = [k for k in COOKIE_ORDER if k in merged] + [
-        k for k in merged if k not in COOKIE_ORDER
-    ]
-    return "; ".join(f"{k}={merged[k]}" for k in ordered)
-
-
-def extract_user_id(cookies: list[dict], fallback_login: str) -> str:
-    for c in cookies:
-        if c.get("name") == "c_user" and str(c.get("value", "")).strip():
-            return str(c["value"]).strip()
-    digits = "".join(ch for ch in fallback_login if ch.isdigit())
-    return digits if digits else fallback_login.strip()
-
-
-def save_account_to_excel(
-    tg_user_id: int,
-    fb_user_id: str,
-    password: str,
-    cookie_string: str,
-) -> Path:
-    file_path = EXPORT_DIR / f"cookies_{tg_user_id}.xlsx"
-
-    if file_path.exists():
-        wb = load_workbook(file_path)
-        ws = wb.active
-    else:
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "FB Cookies"
-        ws.append(["User ID", "Password", "Full Cookies"])
-
-    # Update existing row if same FB User ID already exists, otherwise append
-    updated = False
-    for row in ws.iter_rows(min_row=2, max_col=3):
-        existing_uid = str(row[0].value or "").strip()
-        if existing_uid and existing_uid == fb_user_id:
-            row[1].value = password
-            row[2].value = cookie_string
-            updated = True
-            break
-
-    if not updated:
-        ws.append([fb_user_id, password, cookie_string])
-
-    # Set clean column widths
-    ws.column_dimensions["A"].width = 22
-    ws.column_dimensions["B"].width = 24
-    ws.column_dimensions["C"].width = 85
-
-    wb.save(file_path)
-    return file_path
-
-
-async def fetch_fb_cookies(email: str, password: str, headless: bool = True) -> dict:
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=headless,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-            ],
-        )
-        context = await browser.new_context(
-            user_agent=MOBILE_UA,
-            viewport={"width": 384, "height": 832},
-            device_scale_factor=2.8125,
-            is_mobile=True,
-            has_touch=True,
-            locale="en-US",
-        )
-
-        # Block heavy non-essential resources to speed up page loads
-        async def route_handler(route):
-            if route.request.resource_type in {"image", "media", "font", "stylesheet"}:
-                await route.abort()
-            else:
-                await route.continue_()
-
-        await context.route("**/*", route_handler)
-        page = await context.new_page()
-
-        try:
-            await page.goto("https://m.facebook.com/", wait_until="domcontentloaded", timeout=20000)
-
-            banner_btn = page.locator(
-                "button[data-cookiebanner='accept_button'], "
-                "button:has-text('Allow all cookies'), "
-                "button:has-text('Accept All')"
-            ).first
-            try:
-                if await banner_btn.is_visible(timeout=800):
-                    await banner_btn.click()
-            except PlaywrightTimeoutError:
-                pass
-
-            email_box = page.locator(
-                "input[name='email'], input#m_login_email, input[aria-label*='Mobile number' i]"
-            ).first
-            pass_box = page.locator(
-                "input[name='pass'], input#m_login_password, input[type='password']"
-            ).first
-
-            await email_box.wait_for(state="visible", timeout=10000)
-            await email_box.fill(email)
-            await pass_box.fill(password)
-
-            login_btn = page.locator(
-                "button:has-text('Log in'), "
-                "div[role='button']:has-text('Log in'), "
-                "input[type='submit'][value*='Log in' i], "
-                "button[name='login']"
-            ).first
-
-            await login_btn.wait_for(state="visible", timeout=10000)
-            await login_btn.click()
-
-            cookies: list[dict] = []
-            for _ in range(14):
-                cookies = await context.cookies()
-                names = {c["name"] for c in cookies}
-                if "c_user" in names and "xs" in names:
-                    break
-                await asyncio.sleep(0.5)
-
-            names = {c["name"] for c in cookies}
-            has_session = "c_user" in names and "xs" in names
-            return {
-                "url": page.url,
-                "has_session": has_session,
-                "fb_user_id": extract_user_id(cookies, email),
-                "cookie_string": format_cookie_string(cookies) if has_session else "",
-            }
-        finally:
-            await context.close()
-            await browser.close()
-
-
-async def send_or_edit_result(status_msg, update: Update, text: str) -> None:
-    try:
-        await status_msg.edit_text(text)
-    except Exception:
-        if update.effective_message:
-            await update.effective_message.reply_text(text, reply_markup=COOKIE_MAIN_KEYBOARD)
-
-
-async def run_and_save_cookies(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    email: str,
-    password: str,
-) -> None:
-    status_msg = await update.effective_message.reply_text(
-        "Logging in and extracting cookies...",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-
-    try:
-        result = await fetch_fb_cookies(email=email, password=password, headless=True)
-        if result["has_session"] and result["cookie_string"]:
-            tg_user_id = update.effective_user.id if update.effective_user else 0
-            excel_path = save_account_to_excel(
-                tg_user_id=tg_user_id,
-                fb_user_id=result["fb_user_id"],
-                password=password,
-                cookie_string=result["cookie_string"],
-            )
-            msg = (
-                f"Logged in (UID: {result['fb_user_id']})\n"
-                f"Saved to Excel: {excel_path.name}\n\n"
-                f"Cookie string:\n{result['cookie_string']}"
-            )
-        else:
-            msg = (
-                f"Session cookies (c_user & xs) were not found.\n"
-                f"URL: {result['url']}"
-            )
-        await send_or_edit_result(status_msg, update, msg)
-    except Exception as exc:
-        await send_or_edit_result(status_msg, update, f"Error: {exc}")
-
-
-async def cookie_start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    has_pw = bool(context.user_data.get("saved_password"))
-    pw_status = "Saved (ready for quick reuse)" if has_pw else "Not set"
-    await update.message.reply_text(
-        f"Welcome! Use the buttons below:\n"
-        f"• {BTN_GET_KEYBOARD}: Add an account & get cookies\n"
-        f"• {BTN_GET_FILE}: Download your Excel file with all saved accounts\n"
-        f"• {BTN_SAVE_PASSWORD}: Save a default password for multiple accounts ({pw_status})\n"
-        f"• {BTN_CLEAR_PW}: Remove your saved password",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-
-
-async def begin_cookie_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if not update.message:
-        return ConversationHandler.END
-    context.user_data.pop("pending_login", None)
-    await update.message.reply_text(
-        "Enter your Phone number / Email / UID:",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-    return ASK_LOGIN
-
-
-async def begin_save_password_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if not update.message:
-        return ConversationHandler.END
-    await update.message.reply_text(
-        "Enter the default Password you want to save for multiple accounts:",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-    return ASK_NEW_SAVED_PW
-
-
-async def receive_new_saved_password(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if not update.message or not update.message.text:
-        return ASK_NEW_SAVED_PW
-
-    new_pw = update.message.text.strip()
-    try:
-        await update.message.delete()
-    except Exception:
-        pass
-
-    if not new_pw:
-        await update.effective_message.reply_text(
-            "Password cannot be empty. Please enter a password:",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-        return ASK_NEW_SAVED_PW
-
-    context.user_data["saved_password"] = new_pw
-    await update.effective_message.reply_text(
-        f"Password saved! Next time you tap {BTN_GET_KEYBOARD}, you can tap {BTN_USE_SAVED_PW} or type a custom password.",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-    return ConversationHandler.END
-
-
-async def clear_saved_password(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
-        return
-    context.user_data.pop("saved_password", None)
-    await update.message.reply_text(
-        "Saved password cleared.",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-
-
-async def send_excel_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not update.effective_user:
-        return
-    file_path = EXPORT_DIR / f"cookies_{update.effective_user.id}.xlsx"
-    if not file_path.exists():
-        await update.message.reply_text(
-            f"No Excel file found yet. Tap {BTN_GET_KEYBOARD} to log in and save an account first.",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-        return
-
-    with open(file_path, "rb") as f:
-        await update.message.reply_document(
-            document=f,
-            filename=file_path.name,
-            caption="Here is your Excel file. It has now been removed from the server—new logins will start a fresh file.",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-
-    try:
-        file_path.unlink(missing_ok=True)
-    except Exception as exc:
-        await update.message.reply_text(
-            f"File was sent, but could not be removed automatically: {exc}",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-
-
-async def receive_login(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if not update.message or not update.message.text:
-        return ASK_LOGIN
-
-    text = update.message.text.strip()
-    if text == BTN_GET_KEYBOARD:
-        return await begin_cookie_flow(update, context)
-    if text == BTN_SAVE_PASSWORD:
-        return await begin_save_password_flow(update, context)
-
-    saved_pw = context.user_data.get("saved_password", "").strip()
-    if saved_pw:
-        await run_and_save_cookies(update, context, email=text, password=saved_pw)
-        return ConversationHandler.END
-
-    context.user_data["pending_login"] = text
-    await update.message.reply_text(
-        "Now enter your Password:",
-        reply_markup=COOKIE_MAIN_KEYBOARD,
-    )
-    return ASK_PASSWORD
-
-
-async def receive_password(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if not update.message or not update.message.text:
-        return ASK_PASSWORD
-
-    raw_input = update.message.text.strip()
-    email = context.user_data.pop("pending_login", "").strip()
-
-    try:
-        await update.message.delete()
-    except Exception:
-        pass
-
-    if not email:
-        await update.effective_message.reply_text(
-            f"Session expired. Tap {BTN_GET_KEYBOARD} to start again.",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-        return ConversationHandler.END
-
-    if raw_input == BTN_USE_SAVED_PW:
-        password = context.user_data.get("saved_password", "").strip()
-        if not password:
-            await update.effective_message.reply_text(
-                "No saved password found. Please enter your Password:",
-                reply_markup=COOKIE_MAIN_KEYBOARD,
-            )
-            return ASK_PASSWORD
-    else:
-        password = raw_input
-
-    await run_and_save_cookies(update, context, email=email, password=password)
-    return ConversationHandler.END
-
-
-async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    context.user_data.pop("pending_login", None)
-    if update.message:
-        await update.message.reply_text(
-            f"Cancelled. Tap {BTN_GET_KEYBOARD} whenever you want to start.",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-    return ConversationHandler.END
-
-
-async def fbcookie_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message or not context.args or len(context.args) < 2:
-        await update.message.reply_text(
-            "Usage: /fbcookie <email_or_phone_or_uid> <password>",
-            reply_markup=COOKIE_MAIN_KEYBOARD,
-        )
-        return
-
-    email = context.args[0].strip()
-    password = " ".join(context.args[1:]).strip()
-    await run_and_save_cookies(update, context, email=email, password=password)
-
+# --- Main Execution ---
 
 if __name__ == "__main__":
     keep_alive()
-    app = (
-        ApplicationBuilder()
-        .token(TELEGRAM_BOT_TOKEN)
-        .post_init(post_init)
-        .concurrent_updates(True)
-        .build()
-    )
+    print("Keep-alive HTTP server started.")
 
-    cookie_conv_handler = ConversationHandler(
-        entry_points=[
-            MessageHandler(filters.TEXT & filters.Regex(f"^{BTN_GET_KEYBOARD}$"), begin_cookie_flow),
-            MessageHandler(filters.TEXT & filters.Regex(f"^{BTN_SAVE_PASSWORD}$"), begin_save_password_flow),
-        ],
-        states={
-            ASK_LOGIN: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_login)],
-            ASK_PASSWORD: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_password)],
-            ASK_NEW_SAVED_PW: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_new_saved_password)],
-        },
-        fallbacks=[
-            CommandHandler("cancel", cancel_command),
-            CommandHandler("cookie", cookie_start_command),
-        ],
-    )
+    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).build()
+
+    app.add_error_handler(error_handler)
 
     app.add_handler(CommandHandler("start", start_command))
-    app.add_handler(CommandHandler("cookie", cookie_start_command))
     app.add_handler(CommandHandler("admin", cmd_admin))
-    app.add_handler(CommandHandler("testsms", cmd_test_sms))
-    app.add_handler(CommandHandler("fbcookie", fbcookie_command))
-    app.add_handler(cookie_conv_handler)
-    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(f"^{BTN_GET_FILE}$"), send_excel_file))
-    app.add_handler(MessageHandler(filters.TEXT & filters.Regex(f"^{BTN_CLEAR_PW}$"), clear_saved_password))
+    app.add_handler(CommandHandler("test_sms", cmd_test_sms))
+
     app.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^admin_"))
-    app.add_handler(CallbackQueryHandler(service_selection_callback, pattern="^srv_"))
-    app.add_handler(CallbackQueryHandler(back_to_services_callback, pattern="^back_to_services$"))
-    app.add_handler(CallbackQueryHandler(range_selection_callback, pattern="^rng_"))
-    app.add_handler(CallbackQueryHandler(quick_get_number_callback, pattern="^prov_"))
+    app.add_handler(CallbackQueryHandler(user_provision_callback_handler, pattern="^(get_srv_|back_to_services|prov_|change_|refresh_2fa_|copy_otp_)"))
+
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
 
-    print("Bot is starting...")
+    print("🤖 Bot running with high-concurrency ZebraSMS + MK Network v3 + Zenex + SL Virtual + Axmir SMS integration...")
     app.run_polling(drop_pending_updates=True)
