@@ -2634,8 +2634,8 @@ def basha_sb_mark_otp_processed(msg_id: str) -> None:
 
 
 def basha_import_lines(lines: list[str], service_name: str, country_name: str) -> tuple[int, int]:
+    existing_rows = basha_sb_pull_all_numbers(force_remote=True)
     with _basha_pool_lock:
-        existing_rows = basha_sb_pull_all_numbers(force_remote=True)
         existing_nums = {re.sub(r"\D", "", str(r.get("phone_number") or "")) for r in existing_rows}
 
         srv_clean = (service_name or "General").strip() or "General"
@@ -2710,8 +2710,8 @@ def basha_get_batches() -> list[tuple[str, str, int, int]]:
 
 
 def basha_delete_batch(service: str, country: str) -> int:
+    rows = basha_sb_pull_all_numbers(force_remote=True)
     with _basha_pool_lock:
-        rows = basha_sb_pull_all_numbers(force_remote=True)
         srv_target = (service or "").strip().lower()
         cnt_target = (country or "").strip().lower()
         to_remove = [
@@ -2731,8 +2731,8 @@ def basha_delete_batch(service: str, country: str) -> int:
 
 
 def basha_clear_all() -> int:
+    rows = basha_sb_pull_all_numbers(force_remote=True)
     with _basha_pool_lock:
-        rows = basha_sb_pull_all_numbers(force_remote=True)
         count = len(rows)
         _basha_local_pool.clear()
         if supabase:
@@ -3365,11 +3365,16 @@ async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = 
     ])
 
 
-async def auto_delete_allocation_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, alloc_key: str):
+async def auto_delete_allocation_message(context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, alloc_keys: list[str] | str):
     """Waits 15 minutes (900 seconds) and deletes the message if no OTP arrived."""
     await asyncio.sleep(900)
-    if alloc_key in active_allocations:
-        active_allocations.pop(alloc_key, None)
+    keys_list = [alloc_keys] if isinstance(alloc_keys, str) else list(alloc_keys or [])
+    removed_any = False
+    for k in keys_list:
+        if k in active_allocations:
+            active_allocations.pop(k, None)
+            removed_any = True
+    if removed_any:
         try:
             await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
         except Exception as e:
@@ -3959,7 +3964,10 @@ async def global_zebrasms_poller(app):
                 if isinstance(res, dict) and res.get("meta", {}).get("code") == 0:
                     rows = res.get("data", {}).get("rows", []) or []
                     for row in rows:
-                        target_num = row.get("number") or ""
+                        target_num = str(row.get("number") or "").strip()
+                        target_digits = re.sub(r"\D", "", target_num)
+                        if not target_digits:
+                            continue
                         msg_text = row.get("message", "")
                         sender = row.get("sender", "UNKNOWN")
                         otp_code = extract_code(msg_text)
@@ -3967,8 +3975,9 @@ async def global_zebrasms_poller(app):
                         for alloc_key, info in list(active_allocations.items()):
                             if info.get("provider", "zebrasms") != "zebrasms":
                                 continue
-                            alloc_num = info.get("number") or ""
-                            if alloc_num == target_num or alloc_num.replace("+", "") == target_num.replace("+", ""):
+                            alloc_num = str(info.get("number") or "").strip()
+                            alloc_digits = re.sub(r"\D", "", alloc_num)
+                            if alloc_digits and alloc_digits == target_digits:
                                 await dispatch_otp(app, info, target_num, otp_code, sender, msg_text)
                                 active_allocations.pop(alloc_key, None)
         except Exception as e:
@@ -4274,14 +4283,7 @@ def get_main_keyboard():
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
 
-async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
-    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
-    user_id = update.effective_user.id
-    if ADMIN_ID != 0 and user_id != ADMIN_ID:
-        await update.message.reply_text(f"⛔ **Access Denied:** Your Telegram ID `{user_id}` is not configured as admin.", parse_mode="Markdown")
-        return
-
+def _build_admin_main_keyboard() -> InlineKeyboardMarkup:
     keyboard = [
         [
             InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
@@ -4311,6 +4313,16 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
         ]
     ]
+    return InlineKeyboardMarkup(keyboard)
+
+
+async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
+    (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_broadcast"] = False
+    user_id = update.effective_user.id
+    if ADMIN_ID != 0 and user_id != ADMIN_ID:
+        await update.message.reply_text(f"⛔ **Access Denied:** Your Telegram ID `{user_id}` is not configured as admin.", parse_mode="Markdown")
+        return
 
     fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
     admin_msg = (
@@ -4318,7 +4330,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🧪 **Fake SMS Simulation:** {fake_status} (Interval: {fake_otp_settings['interval']}s)\n\n"
         f"👇 *Select a provider to manage ranges or toggle settings:*"
     )
-    await update.message.reply_text(admin_msg, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text(admin_msg, parse_mode="Markdown", reply_markup=_build_admin_main_keyboard())
 
 
 def _format_provider_label(prov: str) -> str:
@@ -4383,42 +4395,13 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data == "admin_back_main":
         await query.answer()
         (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_range"] = None
-        keyboard = [
-            [
-                InlineKeyboardButton("🦓 ZebraSMS", callback_data="admin_prov_zebrasms", style=random_btn_style()),
-                InlineKeyboardButton("🌐 MK Network", callback_data="admin_prov_mknetwork", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("⚡ Zenex", callback_data="admin_prov_zenex", style=random_btn_style()),
-                InlineKeyboardButton("🇱🇰 SL Virtual", callback_data="admin_prov_slvirtual", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("⚡ Axmir SMS", callback_data="admin_prov_axmir", style=random_btn_style()),
-                InlineKeyboardButton("📄 CNIPRN .txt Upload", callback_data="admin_cniprn_upload", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("🗑 Clear CNIPRN Batch", callback_data="admin_cniprn_del_menu", style=random_btn_style()),
-                InlineKeyboardButton("⚠️ Clear All CNIPRN", callback_data="admin_cniprn_clear_all", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("📥 Basha Pool Upload", callback_data="admin_basha_upload", style=random_btn_style()),
-                InlineKeyboardButton("🗑 Clear Basha Batch", callback_data="admin_basha_del_menu", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("⚠️ Clear All Basha", callback_data="admin_basha_clear_all", style=random_btn_style()),
-            ],
-            [
-                InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
-                InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
-            ]
-        ]
         fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
         admin_msg = (
             f"🛠 **Admin Configuration Panel** 🛠\n\n"
             f"🧪 **Fake SMS Simulation:** {fake_status} (Interval: {fake_otp_settings['interval']}s)\n\n"
             f"👇 *Select a provider to manage ranges or toggle settings:*"
         )
-        await query.edit_message_text(admin_msg, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text(admin_msg, parse_mode="Markdown", reply_markup=_build_admin_main_keyboard())
         return
 
     elif data.startswith("admin_add_"):
@@ -4445,12 +4428,15 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
 
         keyboard = []
-        for r in managed_ranges:
+        del_map = (context.user_data if isinstance(context.user_data, dict) else {}).setdefault("admin_del_ranges", {})
+        for idx_r, r in enumerate(managed_ranges):
             tag_suffix = f" [{r['tag']}]" if r.get("tag") else ""
+            token_d = f"{prov}_{idx_r}"
+            del_map[token_d] = (prov, r["service"], r["range"])
             keyboard.append([
                 InlineKeyboardButton(
                     f"❌ Delete {r.get('flag', '🌐')} {r['service']} ({r['range']}){tag_suffix}",
-                    callback_data=f"admin_del_{prov}_{r['service']}_{r['range']}",
+                    callback_data=f"admin_del_{token_d}",
                     style=random_btn_style(),
                 )
             ])
@@ -4459,15 +4445,20 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
 
     elif data.startswith("admin_del_"):
         rest = data.replace("admin_del_", "", 1)
-        parts = rest.split("_", 2)
-        if len(parts) == 3:
-            prov_to_del, srv_to_del, range_to_del = parts[0], parts[1], parts[2]
-            await asyncio.to_thread(db_delete_specific_range, range_to_del, srv_to_del, prov_to_del)
-            invalidate_liveaccess_cache()
-            await query.answer(f"Deleted {srv_to_del} range {range_to_del}", show_alert=True)
-            await query.edit_message_text(f"✅ **Range `{range_to_del}` for service `{srv_to_del}` deleted.**", parse_mode="Markdown")
+        del_map = (context.user_data if isinstance(context.user_data, dict) else {}).get("admin_del_ranges") or {}
+        target = del_map.get(rest)
+        if target:
+            prov_to_del, srv_to_del, range_to_del = target
         else:
-            await query.answer("Invalid delete target.", show_alert=True)
+            parts = rest.split("_", 2)
+            if len(parts) != 3:
+                await query.answer("Delete selection expired. Re-open the menu.", show_alert=True)
+                return
+            prov_to_del, srv_to_del, range_to_del = parts[0], parts[1], parts[2]
+        await asyncio.to_thread(db_delete_specific_range, range_to_del, srv_to_del, prov_to_del)
+        invalidate_liveaccess_cache()
+        await query.answer(f"Deleted {srv_to_del} range {range_to_del}", show_alert=True)
+        await query.edit_message_text(f"✅ **Range `{range_to_del}` for service `{srv_to_del}` deleted.**", parse_mode="Markdown")
 
     elif data == "admin_toggle_fake":
         fake_otp_settings["enabled"] = not fake_otp_settings["enabled"]
@@ -4814,8 +4805,9 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         for idx_r, r in enumerate(unique_country_ranges):
             prov = r.get("provider", "zebrasms")
             tag_val = (r.get("tag") or "").strip()
-            if prov in ("basha", "cniprn"):
-                token_k = f"{prov}_{idx_r}_{abs(hash((r['service'], r['country'], r['range']))) % 100000}"
+            raw_cb = f"prov_{prov}_{r['range']}_{tag_val}" if prov == "slvirtual" else f"prov_{prov}_{r['range']}"
+            if prov in ("basha", "cniprn") or len(raw_cb.encode("utf-8")) > 60:
+                token_k = f"{prov[:4]}_{idx_r}_{abs(hash((r['service'], r['country'], r['range'], tag_val))) % 100000}"
                 prov_map[token_k] = {
                     "provider": prov,
                     "range": r["range"],
@@ -4827,7 +4819,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 }
                 cb = f"prov_map_{token_k}"
             else:
-                cb = f"prov_{prov}_{r['range']}_{tag_val}" if prov == "slvirtual" else f"prov_{prov}_{r['range']}"
+                cb = raw_cb
             btn_label = f"{r['flag']} {r['country']} ({tag_val})" if (prov == "slvirtual" and tag_val) else f"{r['flag']} {r['country']}"
             country_buttons.append(InlineKeyboardButton(btn_label, callback_data=cb, style=random_btn_style()))
 
@@ -5016,10 +5008,23 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
 
             if clean_data.startswith("map_"):
                 change_cb = f"change_{clean_data}"
-            elif chosen_provider == "slvirtual":
-                change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}"
             else:
-                change_cb = f"change_{chosen_provider}_{selected_range}"
+                raw_change_cb = f"change_{chosen_provider}_{selected_range}_{stored_tag}" if chosen_provider == "slvirtual" else f"change_{chosen_provider}_{selected_range}"
+                if len(raw_change_cb.encode("utf-8")) > 60:
+                    prov_map_u = (context.user_data if isinstance(context.user_data, dict) else {}).setdefault("prov_range_map", {})
+                    c_tok = f"{chosen_provider[:4]}_c_{abs(hash((chosen_provider, selected_range, stored_tag, srv_name))) % 100000}"
+                    prov_map_u[c_tok] = {
+                        "provider": chosen_provider,
+                        "range": selected_range,
+                        "service": srv_name,
+                        "display_service": matched_item.get("display_service") or srv_name,
+                        "country": target_country,
+                        "flag": final_flag,
+                        "tag": stored_tag,
+                    }
+                    change_cb = f"change_map_{c_tok}"
+                else:
+                    change_cb = raw_change_cb
             action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
             safe_ch_url = _sanitize_button_url(CHANNEL_URL)
             if safe_ch_url:
@@ -5038,7 +5043,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     context=context,
                     chat_id=chat_id,
                     message_id=allocated_msg.message_id,
-                    alloc_key=first_entry[0]
+                    alloc_keys=[entry[0] for entry in allocated_results],
                 )
             )
         else:
@@ -5058,7 +5063,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         try:
             totp = pyotp.TOTP(secret)
             code = totp.now()
-            remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
+            remaining = 30 - (int(time.time()) % 30)
             refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
             await query.edit_message_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
         except Exception:
@@ -5361,7 +5366,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         try:
             totp = pyotp.TOTP(secret_key)
             code = totp.now()
-            remaining = 30 - (int(asyncio.get_event_loop().time()) % 30)
+            remaining = 30 - (int(time.time()) % 30)
             refresh_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret_key}", style=random_btn_style())]])
             await msg.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{remaining}s", parse_mode="Markdown", reply_markup=refresh_keyboard)
         except Exception:
@@ -5499,13 +5504,36 @@ async def post_init(application):
     asyncio.create_task(_start_background_workers(application))
 
 
+async def post_shutdown(application) -> None:
+    for client_wrapper in (
+        zebrasms_client,
+        mknetwork_client,
+        zenex_client,
+        slv_client,
+        axmir_client,
+        basha_client,
+    ):
+        http_client = getattr(client_wrapper, "client", None)
+        if http_client is not None:
+            try:
+                await http_client.aclose()
+            except Exception as e:
+                logging.warning(f"Error closing HTTP client during shutdown: {e}")
+
+
 # --- Main Execution ---
 
 if __name__ == "__main__":
     keep_alive()
     print("Keep-alive HTTP server started.")
 
-    app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).build()
+    app = (
+        ApplicationBuilder()
+        .token(TELEGRAM_BOT_TOKEN)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
 
     app.add_error_handler(error_handler)
 
