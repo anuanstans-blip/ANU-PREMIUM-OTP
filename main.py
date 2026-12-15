@@ -4924,31 +4924,41 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
         allocated_results = []
         await asyncio.sleep(0.2)
 
-        raw_allocs = list(await asyncio.gather(
-            _allocate_single_provider_number(
+        if chosen_provider in ("basha", "cniprn"):
+            single_res = await _allocate_single_provider_number(
                 provider=chosen_provider,
                 range_val=selected_range,
                 service=srv_name,
                 tag=stored_tag,
                 country=matched_item.get("country", c_name),
-            ),
-            _allocate_single_provider_number(
-                provider=chosen_provider,
-                range_val=selected_range,
-                service=srv_name,
-                tag=stored_tag,
-                country=matched_item.get("country", c_name),
-            ),
-        ))
-        if not any(raw_allocs):
-            await asyncio.sleep(0.3)
-            raw_allocs.append(await _allocate_single_provider_number(
-                provider=chosen_provider,
-                range_val=selected_range,
-                service=srv_name,
-                tag=stored_tag,
-                country=matched_item.get("country", c_name),
+            )
+            raw_allocs = [single_res] if single_res else []
+        else:
+            raw_allocs = list(await asyncio.gather(
+                _allocate_single_provider_number(
+                    provider=chosen_provider,
+                    range_val=selected_range,
+                    service=srv_name,
+                    tag=stored_tag,
+                    country=matched_item.get("country", c_name),
+                ),
+                _allocate_single_provider_number(
+                    provider=chosen_provider,
+                    range_val=selected_range,
+                    service=srv_name,
+                    tag=stored_tag,
+                    country=matched_item.get("country", c_name),
+                ),
             ))
+            if not any(raw_allocs):
+                await asyncio.sleep(0.3)
+                raw_allocs.append(await _allocate_single_provider_number(
+                    provider=chosen_provider,
+                    range_val=selected_range,
+                    service=srv_name,
+                    tag=stored_tag,
+                    country=matched_item.get("country", c_name),
+                ))
         seen_nums = set()
         for entry in raw_allocs:
             if entry:
