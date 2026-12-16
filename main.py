@@ -1057,7 +1057,7 @@ def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: 
 
 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
-    raw = (msg_text or "").strip()
+    raw = decode_garbled_sms(msg_text or "").strip()
     lower_msg = raw.lower()
     lower_sender = (sender or "").strip().lower()
 
@@ -1111,7 +1111,7 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
 def detect_message_language(text: str) -> str:
     import unicodedata
 
-    s = (text or "").strip()
+    s = decode_garbled_sms(text or "").strip()
     if not s:
         return "Unknown"
 
@@ -1417,19 +1417,18 @@ def detect_message_language(text: str) -> str:
 
 
 def decode_garbled_sms(sms_text: str) -> str:
-    """Decode SMS text misread as UTF-16BE where original text was Latin-1/ASCII bytes."""
+    """Decode SMS text misread as UTF-16BE where two ASCII/Latin-1 bytes were packed per code unit."""
     text = str(sms_text or "")
     if not text:
         return ""
-    # Only attempt if there are non-ASCII characters that look like UTF-16BE mojibake
     if not any(ord(ch) > 127 for ch in text):
         return text
     try:
         raw_bytes = text.encode("utf-16-be")
-        # If the upper byte of each UTF-16BE code unit is 0x00, it is classic Latin-1 mojibake
-        if len(raw_bytes) >= 2 and all(raw_bytes[i] == 0x00 for i in range(0, len(raw_bytes) - 1, 2)):
-            decoded = raw_bytes.decode("latin-1", errors="ignore").strip()
-            if decoded and any(ch.isalnum() for ch in decoded):
+        decoded = raw_bytes.decode("latin-1", errors="ignore").strip()
+        if decoded:
+            printable_ratio = sum(1 for c in decoded if c.isalnum() or c.isspace() or c in "#:.-+/") / len(decoded)
+            if printable_ratio >= 0.7 and any(ch.isalnum() for ch in decoded):
                 return decoded
     except Exception:
         pass
