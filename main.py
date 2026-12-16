@@ -1416,8 +1416,28 @@ def detect_message_language(text: str) -> str:
     return best_lang
 
 
+def decode_garbled_sms(sms_text: str) -> str:
+    """Decode SMS text misread as UTF-16BE where original text was Latin-1/ASCII bytes."""
+    text = str(sms_text or "")
+    if not text:
+        return ""
+    # Only attempt if there are non-ASCII characters that look like UTF-16BE mojibake
+    if not any(ord(ch) > 127 for ch in text):
+        return text
+    try:
+        raw_bytes = text.encode("utf-16-be")
+        # If the upper byte of each UTF-16BE code unit is 0x00, it is classic Latin-1 mojibake
+        if len(raw_bytes) >= 2 and all(raw_bytes[i] == 0x00 for i in range(0, len(raw_bytes) - 1, 2)):
+            decoded = raw_bytes.decode("latin-1", errors="ignore").strip()
+            if decoded and any(ch.isalnum() for ch in decoded):
+                return decoded
+    except Exception:
+        pass
+    return text
+
+
 def extract_code(message_text: str) -> str:
-    s = (message_text or "").strip()
+    s = decode_garbled_sms(message_text or "").strip()
     if not s:
         return "No code found"
 
@@ -2254,7 +2274,7 @@ async def global_cniprn_poller(app):
 
                             state = str(msg.get("state") or "").strip().lower()
                             recipient_digits = re.sub(r"\D", "", str(msg.get("number") or ""))
-                            otp_text = str(msg.get("content") or "").strip()
+                            otp_text = decode_garbled_sms(str(msg.get("content") or "")).strip()
                             sender = str(msg.get("cli") or msg.get("cllr") or "Unknown").strip() or "Unknown"
 
                             if not recipient_digits or not otp_text:
@@ -2827,7 +2847,7 @@ async def global_basha_poller(app):
 
                 for msg in messages:
                     dest_digits = re.sub(r"\D", "", str(msg.get("destination_number") or ""))
-                    msg_text = str(msg.get("message_text") or "").strip()
+                    msg_text = decode_garbled_sms(str(msg.get("message_text") or "")).strip()
                     sender = str(msg.get("source_number") or "Basha").strip() or "Basha"
                     ts = str(msg.get("timeStamp") or "").strip()
                     iso_country = str(msg.get("country_iso_name") or "").strip()
@@ -3968,7 +3988,7 @@ async def global_zebrasms_poller(app):
                         target_digits = re.sub(r"\D", "", target_num)
                         if not target_digits:
                             continue
-                        msg_text = row.get("message", "")
+                        msg_text = decode_garbled_sms(row.get("message", ""))
                         sender = row.get("sender", "UNKNOWN")
                         otp_code = extract_code(msg_text)
 
