@@ -137,6 +137,15 @@ _liveaccess_cache = {
 }
 _liveaccess_lock = asyncio.Lock()
 
+# --- In-Memory Caches for Users & Groups (60s TTL) ---
+AUDIENCE_CACHE_TTL_SECONDS = 60.0
+_users_cache: dict = {"data": [], "updated_at": 0.0}
+_groups_cache: dict = {"data": [], "updated_at": 0.0}
+
+# Concurrency limit for Telegram broadcast fanout
+BROADCAST_CONCURRENCY = 15
+BASHA_POLL_INTERVAL_SECONDS = 1.8
+
 DEFAULT_RANGES_BASHA: list[dict] = []
 
 # --- Social Media Sender ID Filter ---
@@ -204,26 +213,34 @@ def generate_random_english_name() -> tuple[str, str]:
     return random.choice(FIRST_NAMES_1000), random.choice(LAST_NAMES_1000)
 
 
-# --- Database Helper Functions ---
+# --- Database Helper Functions (with 60s caching for users/groups) ---
 
 def db_add_user(user_id: int):
     if not supabase:
         return
     try:
         supabase.table("users").upsert({"user_id": user_id}, on_conflict="user_id").execute()
+        if user_id not in _users_cache["data"]:
+            _users_cache["data"].append(user_id)
     except Exception as e:
         logging.error(f"Error saving user to Supabase: {e}")
 
 
-def db_get_all_users() -> list:
+def db_get_all_users(force_refresh: bool = False) -> list:
     if not supabase:
         return []
+    now = time.monotonic()
+    if not force_refresh and _users_cache["data"] and (now - _users_cache["updated_at"]) < AUDIENCE_CACHE_TTL_SECONDS:
+        return list(_users_cache["data"])
     try:
         response = supabase.table("users").select("user_id").execute()
-        return [row["user_id"] for row in response.data] if response.data else []
+        users = [row["user_id"] for row in response.data] if response.data else []
+        _users_cache["data"] = users
+        _users_cache["updated_at"] = now
+        return list(users)
     except Exception as e:
         logging.error(f"Error fetching users for broadcast: {e}")
-        return []
+        return list(_users_cache["data"])
 
 
 _groups_table_missing = False
@@ -232,6 +249,8 @@ _groups_table_missing = False
 def db_add_group(chat_id: int):
     global _groups_table_missing
     known_group_ids.add(chat_id)
+    if chat_id not in _groups_cache["data"] and (not CHANNEL_CHAT_ID or chat_id != CHANNEL_CHAT_ID):
+        _groups_cache["data"].append(chat_id)
     if not supabase or _groups_table_missing:
         return
     try:
@@ -242,8 +261,12 @@ def db_add_group(chat_id: int):
         logging.debug(f"Group table upsert skipped/failed: {e}")
 
 
-def db_get_all_groups() -> list[int]:
+def db_get_all_groups(force_refresh: bool = False) -> list[int]:
     global _groups_table_missing
+    now = time.monotonic()
+    if not force_refresh and _groups_cache["data"] and (now - _groups_cache["updated_at"]) < AUDIENCE_CACHE_TTL_SECONDS:
+        return list(_groups_cache["data"])
+
     groups = set(known_group_ids)
     if CHANNEL_CHAT_ID and CHANNEL_CHAT_ID < 0:
         groups.discard(CHANNEL_CHAT_ID)
@@ -258,7 +281,11 @@ def db_get_all_groups() -> list[int]:
             if "404" in str(e) or "PGRST205" in str(e):
                 _groups_table_missing = True
             logging.debug(f"Group table select skipped/failed: {e}")
-    return list(groups)
+
+    result = list(groups)
+    _groups_cache["data"] = result
+    _groups_cache["updated_at"] = now
+    return list(result)
 
 
 def db_get_managed_ranges(provider: str = "basha") -> list:
@@ -539,10 +566,11 @@ class BashaClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+        # Faster connect timeout (4.0s) so stalled connections don't hang the poller
         self.client = httpx.AsyncClient(
             follow_redirects=True,
-            timeout=httpx.Timeout(12.0, connect=8.0),
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
+            timeout=httpx.Timeout(10.0, connect=4.0),
+            limits=httpx.Limits(max_keepalive_connections=25, max_connections=60),
         )
 
     async def get_numbers(self) -> list[str]:
@@ -582,10 +610,10 @@ class BashaClient:
                 logging.warning(f"[basha recent-sms] 429 rate limited; backing off {retry_after}s")
                 await asyncio.sleep(min(retry_after, 10.0))
                 return []
-            if resp.status_code in (404, 200) is False:
-                logging.warning(f"[basha recent-sms] HTTP {resp.status_code}: {resp.text[:200]}")
-                return []
             if resp.status_code == 404:
+                return []
+            if resp.status_code != 200:
+                logging.warning(f"[basha recent-sms] HTTP {resp.status_code}: {resp.text[:200]}")
                 return []
             data = resp.json()
             if isinstance(data, dict) and isinstance(data.get("messages"), list):
@@ -704,22 +732,23 @@ def basha_sb_mark_allocated(phone_number: str, user_id: int | None) -> None:
         logging.warning(f"[basha supabase] mark_allocated failed: {e}")
 
 
-def basha_sb_is_otp_processed(msg_id: str) -> bool:
-    if not msg_id:
-        return False
-    if msg_id in _basha_seen_msg_ids:
-        return True
-    if not supabase:
-        return False
+def basha_sb_filter_processed_otps_batch(msg_ids: list[str]) -> set[str]:
+    """Batch check which msg_ids are already processed in Supabase."""
+    if not msg_ids or not supabase:
+        return set()
+    already_processed: set[str] = set()
     try:
-        res = supabase.table(BASHA_OTPS_TABLE).select("msg_id").eq("msg_id", msg_id).limit(1).execute()
-        if bool(getattr(res, "data", None)):
-            _basha_seen_msg_ids.add(msg_id)
-            return True
-        return False
+        for i in range(0, len(msg_ids), 200):
+            chunk = msg_ids[i:i + 200]
+            res = supabase.table(BASHA_OTPS_TABLE).select("msg_id").in_("msg_id", chunk).execute()
+            for row in (getattr(res, "data", None) or []):
+                mid = row.get("msg_id")
+                if mid:
+                    already_processed.add(mid)
+                    _basha_seen_msg_ids.add(mid)
     except Exception as e:
-        logging.warning(f"[basha supabase] is_otp_processed failed: {e}")
-        return False
+        logging.warning(f"[basha supabase] batch OTP dedup failed: {e}")
+    return already_processed
 
 
 def basha_sb_mark_otp_processed(msg_id: str) -> None:
@@ -737,7 +766,8 @@ def basha_sb_mark_otp_processed(msg_id: str) -> None:
 
 
 def basha_import_lines(lines: list[str], service_name: str, country_name: str) -> tuple[int, int]:
-    existing_rows = basha_sb_pull_all_numbers(force_remote=True)
+    # Use hot cache; only pull remotely if cache is empty
+    existing_rows = basha_sb_pull_all_numbers(force_remote=not bool(_basha_local_pool))
     existing_nums = {re.sub(r"\D", "", str(r.get("phone_number") or "")) for r in existing_rows}
 
     srv_clean = (service_name or "General").strip() or "General"
@@ -798,7 +828,7 @@ def basha_import_lines(lines: list[str], service_name: str, country_name: str) -
 
 
 def basha_get_batches() -> list[tuple[str, str, int, int]]:
-    rows = basha_sb_pull_all_numbers(force_remote=True)
+    rows = basha_sb_pull_all_numbers(force_remote=False)
     grouped: dict[tuple[str, str], list[int]] = {}
     for r in rows:
         srv = str(r.get("service") or "General").strip() or "General"
@@ -811,7 +841,7 @@ def basha_get_batches() -> list[tuple[str, str, int, int]]:
 
 
 def basha_delete_batch(service: str, country: str) -> int:
-    rows = basha_sb_pull_all_numbers(force_remote=True)
+    rows = basha_sb_pull_all_numbers(force_remote=False)
     srv_target = (service or "").strip().lower()
     cnt_target = (country or "").strip().lower()
     to_remove = [
@@ -831,7 +861,7 @@ def basha_delete_batch(service: str, country: str) -> int:
 
 
 def basha_clear_all() -> int:
-    rows = basha_sb_pull_all_numbers(force_remote=True)
+    rows = basha_sb_pull_all_numbers(force_remote=False)
     count = len(rows)
     _basha_local_pool.clear()
     if supabase:
@@ -843,7 +873,7 @@ def basha_clear_all() -> int:
 
 
 def basha_get_available_groups() -> list[tuple[str, str, str, int]]:
-    rows = basha_sb_pull_all_numbers()
+    rows = basha_sb_pull_all_numbers(force_remote=False)
     grouped: dict[tuple[str, str], list] = {}
     for r in rows:
         if str(r.get("status") or "").lower() != "available":
@@ -863,24 +893,49 @@ def basha_get_available_groups() -> list[tuple[str, str, str, int]]:
     return [(k[0], k[1], v[0], v[1]) for k, v in sorted(grouped.items())]
 
 
+def _basha_targeted_query_available(service: str, country: str) -> dict | None:
+    """Fast targeted Supabase query returning 1 available number without full-table scan."""
+    if not supabase:
+        return None
+    try:
+        res = (
+            supabase.table(BASHA_NUMBERS_TABLE)
+            .select("phone_number,service,country")
+            .eq("status", "available")
+            .eq("service", service)
+            .eq("country", country)
+            .limit(1)
+            .execute()
+        )
+        data = getattr(res, "data", None) or []
+        return data[0] if data else None
+    except Exception as e:
+        logging.debug(f"[basha supabase] targeted alloc query failed: {e}")
+        return None
+
+
 async def basha_allocate_number_async(service: str, country: str, user_id: int | None = None) -> tuple[str, str, str] | None:
     async with _basha_pool_lock:
-        rows = await asyncio.to_thread(basha_sb_pull_all_numbers, False)
-        available = [r for r in rows if str(r.get("status") or "").lower() == "available"]
-
         srv_clean = (service or "General").strip().lower()
         cnt_clean = (country or "Unknown").strip().lower()
         canon_cnt, _ = auto_detect_country_and_flag(country, "")
         canon_cnt_lower = (canon_cnt or "").strip().lower()
 
+        # 1. Fast in-memory cache lookup
         chosen = next(
             (
-                r for r in available
-                if str(r.get("service") or "").strip().lower() == srv_clean
+                r for r in _basha_local_pool.values()
+                if str(r.get("status") or "").lower() == "available"
+                and str(r.get("service") or "").strip().lower() == srv_clean
                 and str(r.get("country") or "").strip().lower() in (cnt_clean, canon_cnt_lower)
             ),
             None,
         )
+
+        # 2. Fallback to targeted Supabase query (limit 1)
+        if not chosen:
+            chosen = await asyncio.to_thread(_basha_targeted_query_available, service, canon_cnt or country)
+
         if not chosen:
             return None
 
@@ -902,15 +957,14 @@ def basha_lookup_allocated_user(recipient_digits: str) -> tuple[int, str, dict |
             if alloc_digits and alloc_digits == clean_target and info.get("chat_id"):
                 return int(info["chat_id"]), str(info.get("service") or "General"), info
 
-    for r in basha_sb_pull_all_numbers():
-        if str(r.get("status") or "").lower() == "allocated":
-            num_d = re.sub(r"\D", "", str(r.get("phone_number") or ""))
-            if num_d == clean_target and r.get("allocated_to"):
-                return int(r["allocated_to"]), str(r.get("service") or "General"), None
+    r = _basha_local_pool.get(clean_target)
+    if r and str(r.get("status") or "").lower() == "allocated" and r.get("allocated_to"):
+        return int(r["allocated_to"]), str(r.get("service") or "General"), None
     return None
 
 
 async def global_basha_poller(app):
+    # Initial full sync once on startup
     await asyncio.to_thread(basha_sb_pull_all_numbers, True)
     first_run = True
 
@@ -920,21 +974,33 @@ async def global_basha_poller(app):
                 messages = await basha_client.get_recent_sms(limit=100, hours=2 if first_run else None)
                 first_run = False
 
+                # Parse & pre-filter in memory before hitting Supabase
+                candidates: list[tuple[str, str, str, str, str, str]] = []
+                unseen_ids: list[str] = []
                 for msg in messages:
                     dest_digits = re.sub(r"\D", "", str(msg.get("destination_number") or ""))
                     msg_text = decode_garbled_sms(str(msg.get("message_text") or "")).strip()
                     sender = str(msg.get("source_number") or "Basha").strip() or "Basha"
                     ts = str(msg.get("timeStamp") or "").strip()
                     iso_country = str(msg.get("country_iso_name") or "").strip()
-
                     if not dest_digits or not msg_text:
                         continue
-
                     msg_id = basha_build_msg_id(dest_digits, msg_text, ts)
-                    if await asyncio.to_thread(basha_sb_is_otp_processed, msg_id):
+                    if msg_id in _basha_seen_msg_ids:
+                        continue
+                    candidates.append((msg_id, dest_digits, msg_text, sender, ts, iso_country))
+                    unseen_ids.append(msg_id)
+
+                if unseen_ids:
+                    already_in_db = await asyncio.to_thread(basha_sb_filter_processed_otps_batch, unseen_ids)
+                else:
+                    already_in_db = set()
+
+                for msg_id, dest_digits, msg_text, sender, ts, iso_country in candidates:
+                    if msg_id in already_in_db:
                         continue
 
-                    match = await asyncio.to_thread(basha_lookup_allocated_user, dest_digits)
+                    match = basha_lookup_allocated_user(dest_digits)
                     if not match:
                         continue
 
@@ -961,13 +1027,14 @@ async def global_basha_poller(app):
 
                     try:
                         await dispatch_otp(app, alloc_info, target_num, otp_code, sender, msg_text)
-                        await asyncio.to_thread(basha_sb_mark_otp_processed, msg_id)
+                        # Mark processed asynchronously so the next SMS isn't blocked on DB write
+                        asyncio.create_task(asyncio.to_thread(basha_sb_mark_otp_processed, msg_id))
                     except Exception as send_err:
                         logging.error(f"[basha recent-sms] Failed dispatch to {target_user_id}: {send_err}")
         except Exception as e:
             logging.error(f"[basha recent-sms] Poller error: {e}")
 
-        await asyncio.sleep(3.5)
+        await asyncio.sleep(BASHA_POLL_INTERVAL_SECONDS)
 
 
 async def handle_basha_upload_flow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -1201,8 +1268,8 @@ def _sanitize_button_url(raw_url: str | None) -> str | None:
 
 
 async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = True) -> InlineKeyboardMarkup:
-    bot_info = await bot.get_me()
-    bot_username = (bot_info.username or "").lstrip("@")
+    # Reuse cached bot username instead of calling bot.get_me() on every OTP
+    bot_username = await get_cached_bot_username(bot)
 
     first_row = [
         InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())
@@ -1293,6 +1360,25 @@ async def _send_native_table_or_fallback(
     return await _safe_send_broadcast_message(bot, chat_id, html_fallback, reply_markup=reply_markup, parse_mode="HTML")
 
 
+async def _concurrent_send_to_targets(bot, targets: list[int], header_title: str, rows_spec, detail_line: str, reply_markup, language_line: str = ""):
+    sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
+
+    async def _send_one(cid: int):
+        async with sem:
+            await _send_native_table_or_fallback(
+                bot=bot,
+                chat_id=cid,
+                header_title=header_title,
+                rows_spec=rows_spec,
+                detail_line=detail_line,
+                fallback_text=detail_line,
+                reply_markup=reply_markup,
+                language_line=language_line,
+            )
+
+    await asyncio.gather(*(_send_one(cid) for cid in targets), return_exceptions=True)
+
+
 async def maybe_broadcast_db_range_country_alert(app, target_number: str, country_name: str, flag_icon: str, sender: str, otp_code: str, msg_text: str):
     db_ranges = await asyncio.to_thread(db_get_all_managed_ranges)
     matched_db_range = find_matching_db_range(target_number, db_ranges)
@@ -1339,17 +1425,14 @@ async def maybe_broadcast_db_range_country_alert(app, target_number: str, countr
             seen.add(cid)
             targets.append(cid)
 
-    for chat_target in targets:
-        await _send_native_table_or_fallback(
-            bot=app.bot,
-            chat_id=chat_target,
-            header_title="🌍 NEW COUNTRY 30 min 🌍",
-            rows_spec=alert_rows_spec,
-            detail_line=detail_line,
-            fallback_text=detail_line,
-            reply_markup=alert_keyboard,
-        )
-        await asyncio.sleep(0.04)
+    await _concurrent_send_to_targets(
+        app.bot,
+        targets,
+        "🌍 NEW COUNTRY 30 min 🌍",
+        alert_rows_spec,
+        detail_line,
+        alert_keyboard,
+    )
 
 
 async def forward_otp_to_groups(app, target_number: str, country_name: str, flag_icon: str, sender: str, otp_code: str, msg_text: str):
@@ -1383,21 +1466,19 @@ async def forward_otp_to_groups(app, target_number: str, country_name: str, flag
         ("🌐", "COUNTRY", f"{flag_label} {country_name}"),
         ("❤", "CODE", code_label),
     ]
-    for gid in group_chats:
-        await _send_native_table_or_fallback(
-            bot=app.bot,
-            chat_id=gid,
-            header_title=f"⚡ {sender_label} • OTP • RCV ⚡",
-            rows_spec=group_rows_spec,
-            detail_line=detail_line,
-            fallback_text=detail_line,
-            reply_markup=group_keyboard,
-            language_line=detected_lang,
-        )
-        await asyncio.sleep(0.04)
+    await _concurrent_send_to_targets(
+        app.bot,
+        group_chats,
+        f"⚡ {sender_label} • OTP • RCV ⚡",
+        group_rows_spec,
+        detail_line,
+        group_keyboard,
+        language_line=detected_lang,
+    )
 
 
 async def _broadcast_otp_fanout(app, target_number: str, country_name: str, flag_icon: str, otp_code: str, sender: str, msg_text: str):
+    tasks = []
     if CHANNEL_CHAT_ID:
         masked_num = mask_phone_number(target_number)
         sender_label = (sender or "OTP").strip()
@@ -1406,29 +1487,24 @@ async def _broadcast_otp_fanout(app, target_number: str, country_name: str, flag
         detail_line = format_otp_detail_line(sender_label, msg_text)
         detected_lang = detect_message_language(msg_text)
         channel_keyboard = await build_channel_keyboard(app.bot, otp_code, include_bot_button=True)
-        try:
-            await _send_native_table_or_fallback(
-                bot=app.bot,
-                chat_id=CHANNEL_CHAT_ID,
-                header_title=f"📢 {sender_label} • OTP • RCV",
-                rows_spec=[
-                    ("»", "NUMBER", masked_num),
-                    ("🌐", "COUNTRY", f"{flag_label} {country_name}"),
-                    ("❤", "CODE", code_label),
-                ],
-                detail_line=detail_line,
-                fallback_text=detail_line,
-                reply_markup=channel_keyboard,
-                language_line=detected_lang,
-            )
-        except Exception as err:
-            logging.error(f"Failed to post to channel: {err}")
+        tasks.append(_send_native_table_or_fallback(
+            bot=app.bot,
+            chat_id=CHANNEL_CHAT_ID,
+            header_title=f"📢 {sender_label} • OTP • RCV",
+            rows_spec=[
+                ("»", "NUMBER", masked_num),
+                ("🌐", "COUNTRY", f"{flag_label} {country_name}"),
+                ("❤", "CODE", code_label),
+            ],
+            detail_line=detail_line,
+            fallback_text=detail_line,
+            reply_markup=channel_keyboard,
+            language_line=detected_lang,
+        ))
 
-    await asyncio.gather(
-        forward_otp_to_groups(app, target_number, country_name, flag_icon, sender, otp_code, msg_text),
-        maybe_broadcast_db_range_country_alert(app, target_number, country_name, flag_icon, sender, otp_code, msg_text),
-        return_exceptions=True,
-    )
+    tasks.append(forward_otp_to_groups(app, target_number, country_name, flag_icon, sender, otp_code, msg_text))
+    tasks.append(maybe_broadcast_db_range_country_alert(app, target_number, country_name, flag_icon, sender, otp_code, msg_text))
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def dispatch_consumer_loop(app):
@@ -1871,13 +1947,20 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         ud["waiting_for_broadcast"] = False
         all_users = await asyncio.to_thread(db_get_all_users) or [user_chat_id]
         status_msg = await msg.reply_text(f"⏳ Broadcasting to {len(all_users)} users...")
-        success = failed = 0
-        for uid in all_users:
-            try:
-                await context.bot.send_message(chat_id=uid, text=f"📢 ANNOUNCEMENT 📢\n\n{msg.text or ''}")
-                success += 1
-            except Exception:
-                failed += 1
+        sem = asyncio.Semaphore(BROADCAST_CONCURRENCY)
+        success = 0
+        failed = 0
+
+        async def _bcast_one(uid: int):
+            nonlocal success, failed
+            async with sem:
+                ok = await _safe_send_broadcast_message(context.bot, uid, f"📢 ANNOUNCEMENT 📢\n\n{msg.text or ''}", parse_mode=None)
+                if ok:
+                    success += 1
+                else:
+                    failed += 1
+
+        await asyncio.gather(*(_bcast_one(uid) for uid in all_users), return_exceptions=True)
         await status_msg.edit_text(f"✅ Done! Sent: `{success}`, Failed: `{failed}`", parse_mode="Markdown")
         return
 
@@ -1986,6 +2069,7 @@ if __name__ == "__main__":
     app = (
         ApplicationBuilder()
         .token(TELEGRAM_BOT_TOKEN)
+        .concurrent_updates(True)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
@@ -1999,5 +2083,5 @@ if __name__ == "__main__":
     app.add_handler(CallbackQueryHandler(user_provision_callback_handler, pattern="^(get_srv_|back_to_services|prov_|change_|refresh_2fa_|copy_otp_)"))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_chat_tracking))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
-    print("🤖 Bot running with Basha-only integration...")
+    print("🤖 Bot running with optimized Basha-only integration...")
     app.run_polling(drop_pending_updates=True)
