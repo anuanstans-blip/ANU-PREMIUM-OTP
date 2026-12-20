@@ -2620,7 +2620,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await enforce_force_join(update, context):
         return
     await update.message.reply_text(
-        f"👋 *ANU PREMIUM OTP BOT (Basha)*\n\nWelcome, *{update.effective_user.first_name or 'User'}*! 👋\nSupport: {SUPPORT_USERNAME}",
+        f"👋 *ANU PREMIUM OTP BOT *\n\nWelcome, *{update.effective_user.first_name or 'User'}*! 👋\nSupport: {SUPPORT_USERNAME}",
         parse_mode="Markdown",
         reply_markup=get_main_keyboard(),
     )
