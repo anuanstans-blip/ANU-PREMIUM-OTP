@@ -2451,11 +2451,9 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"⛔ **Access Denied:** `{update.effective_user.id}`", parse_mode="Markdown")
         return
     fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
-    core_status = "🟢 Configured" if (core_client and CORE_TOKEN) else "🔴 Missing Token"
     pool_count = len(_basha_local_pool)
     await update.message.reply_text(
-        f"🛠 **Admin Panel (Basha + CORE SMS)**\n"
-        f"📡 CORE SMS: {core_status} (`{CORE_BASE_URL}`)\n"
+        f"🛠 **Admin Panel**\n"
         f"📦 Pool Cache: `{pool_count}` numbers\n"
         f"🧪 Fake SMS: {fake_status} ({fake_otp_settings['interval']}s)",
         parse_mode="Markdown",
@@ -2491,9 +2489,8 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data == "admin_back_main":
         await query.answer()
         ud["waiting_for_range"] = None
-        core_status = "🟢 Configured" if (core_client and CORE_TOKEN) else "🔴 Missing Token"
         await query.edit_message_text(
-            f"🛠 **Admin Panel (Basha + CORE SMS)**\n📡 CORE SMS: {core_status}\n📦 Pool Cache: `{len(_basha_local_pool)}` numbers",
+            f"🛠 **Admin Panel**\n📦 Pool Cache: `{len(_basha_local_pool)}` numbers",
             parse_mode="Markdown",
             reply_markup=_build_admin_main_keyboard(),
         )
@@ -2833,7 +2830,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await enforce_force_join(update, context):
         return
     await update.message.reply_text(
-        f"👋 *ANU PREMIUM OTP BOT (Basha)*\n\nWelcome, *{update.effective_user.first_name or 'User'}*! 👋\nSupport: {SUPPORT_USERNAME}",
+        f"👋 *ANU PREMIUM OTP BOT*\n\nWelcome, *{update.effective_user.first_name or 'User'}*! 👋\nSupport: {SUPPORT_USERNAME}",
         parse_mode="Markdown",
         reply_markup=get_main_keyboard(),
     )
@@ -2927,8 +2924,6 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         btns = [InlineKeyboardButton(srv, callback_data=f"get_srv_{srv}", style=random_btn_style()) for srv in services]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
-        if core_client and CORE_TOKEN:
-            kb.append([InlineKeyboardButton("📡 CORE SMS Status", callback_data="admin_core_status", style=random_btn_style())])
         await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(kb))
     elif "Active Engine" in text:
         await msg.reply_text("⚡ Basha delivery engine is online.", parse_mode="Markdown")
