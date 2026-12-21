@@ -1413,6 +1413,7 @@ def basha_sb_pull_all_numbers(force_remote: bool = False) -> list[dict]:
                     break
                 offset += page_size
 
+            prev_pool = dict(_basha_local_pool)
             _basha_local_pool.clear()
             for r in all_rows:
                 num_k = re.sub(r"\D", "", str(r.get("phone_number") or ""))
@@ -1422,8 +1423,8 @@ def basha_sb_pull_all_numbers(force_remote: bool = False) -> list[dict]:
                         str(r.get("country") or "Unknown"),
                         num_k,
                     )
-                    existing_prov = (_basha_local_pool.get(num_k) or {}).get("provider") or "basha"
-            _basha_local_pool[num_k] = {
+                    existing_prov = (prev_pool.get(num_k) or {}).get("provider") or "basha"
+                    _basha_local_pool[num_k] = {
                         "phone_number": num_k,
                         "service": srv_norm,
                         "country": cnt_norm,
@@ -2103,8 +2104,12 @@ def get_main_keyboard():
 def _build_admin_main_keyboard() -> InlineKeyboardMarkup:
     keyboard = [
         [
-            InlineKeyboardButton("📥 Basha Pool Upload", callback_data="admin_basha_upload", style=random_btn_style()),
+            InlineKeyboardButton("📥 Pool Upload (Basha/Core)", callback_data="admin_basha_upload", style=random_btn_style()),
             InlineKeyboardButton("📋 Basha Ranges", callback_data="admin_prov_basha", style=random_btn_style()),
+        ],
+        [
+            InlineKeyboardButton("📡 CORE SMS Status", callback_data="admin_core_status", style=random_btn_style()),
+            InlineKeyboardButton("📨 CORE Recent SMS", callback_data="admin_core_recent", style=random_btn_style()),
         ],
         [
             InlineKeyboardButton("🗑 Clear Basha Batch", callback_data="admin_basha_del_menu", style=random_btn_style()),
@@ -2446,8 +2451,13 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"⛔ **Access Denied:** `{update.effective_user.id}`", parse_mode="Markdown")
         return
     fake_status = "🟢 ON" if fake_otp_settings["enabled"] else "🔴 OFF"
+    core_status = "🟢 Configured" if (core_client and CORE_TOKEN) else "🔴 Missing Token"
+    pool_count = len(_basha_local_pool)
     await update.message.reply_text(
-        f"🛠 **Admin Panel (Basha Only)**\n🧪 Fake SMS: {fake_status} ({fake_otp_settings['interval']}s)",
+        f"🛠 **Admin Panel (Basha + CORE SMS)**\n"
+        f"📡 CORE SMS: {core_status} (`{CORE_BASE_URL}`)\n"
+        f"📦 Pool Cache: `{pool_count}` numbers\n"
+        f"🧪 Fake SMS: {fake_status} ({fake_otp_settings['interval']}s)",
         parse_mode="Markdown",
         reply_markup=_build_admin_main_keyboard(),
     )
@@ -2481,7 +2491,12 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data == "admin_back_main":
         await query.answer()
         ud["waiting_for_range"] = None
-        await query.edit_message_text("🛠 **Admin Panel (Basha Only)**", parse_mode="Markdown", reply_markup=_build_admin_main_keyboard())
+        core_status = "🟢 Configured" if (core_client and CORE_TOKEN) else "🔴 Missing Token"
+        await query.edit_message_text(
+            f"🛠 **Admin Panel (Basha + CORE SMS)**\n📡 CORE SMS: {core_status}\n📦 Pool Cache: `{len(_basha_local_pool)}` numbers",
+            parse_mode="Markdown",
+            reply_markup=_build_admin_main_keyboard(),
+        )
     elif data == "admin_add_basha":
         await query.answer()
         ud["waiting_for_range"] = "basha"
@@ -2552,6 +2567,46 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         invalidate_liveaccess_cache()
         await get_live_and_managed_ranges(force_refresh=True)
         await query.edit_message_text(f"⚠️ Cleared `{deleted_cnt}` Basha numbers.", parse_mode="Markdown")
+    elif data == "admin_core_status":
+        await query.answer()
+        core_ok = bool(core_client and CORE_TOKEN)
+        masked_tok = f"{CORE_TOKEN[:8]}...{CORE_TOKEN[-4:]}" if len(CORE_TOKEN) > 12 else ("set" if CORE_TOKEN else "none")
+        core_pool_cnt = sum(1 for r in _basha_local_pool.values() if r.get("provider") == "core")
+        await query.edit_message_text(
+            "📡 **CORE SMS Status**\n\n"
+            f"• **Status:** `{'ONLINE' if core_ok else 'DISABLED'}`\n"
+            f"• **Base URL:** `{CORE_BASE_URL}`\n"
+            f"• **Poll Interval:** `{CORE_POLL_INTERVAL_SECONDS}s`\n"
+            f"• **Last ID:** `{_core_last_id}`\n"
+            f"• **Token:** `{masked_tok}`\n"
+            f"• **CORE Pool Numbers:** `{core_pool_cnt}`",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]]),
+        )
+    elif data == "admin_core_recent":
+        await query.answer("Fetching CORE SMS...")
+        if not core_client or not CORE_TOKEN:
+            await query.edit_message_text("⚠️ `CORE_TOKEN` is not set.", parse_mode="Markdown")
+            return
+        msgs, last_id = await core_client.get_messages(limit=5)
+        if not msgs:
+            await query.edit_message_text(
+                f"📭 No recent CORE SMS messages returned (`last_id={last_id}`).",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]]),
+            )
+            return
+        lines = []
+        for m in msgs[:5]:
+            num = m.get("number") or "?"
+            cli = m.get("cli") or "?"
+            txt = decode_garbled_sms(str(m.get("message") or "")).strip().replace("`", "")[:80]
+            lines.append(f"• `{num}` (`{cli}`): {txt}")
+        await query.edit_message_text(
+            f"📨 **CORE Recent SMS (last_id={last_id})**\n\n" + "\n".join(lines),
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]]),
+        )
     elif data == "admin_broadcast":
         await query.answer()
         ud["waiting_for_broadcast"] = True
@@ -2863,12 +2918,17 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if "Get Number" in text:
         all_ranges = await get_live_and_managed_ranges()
+        if not all_ranges and supabase:
+            await asyncio.to_thread(basha_sb_pull_all_numbers, True)
+            all_ranges = await get_live_and_managed_ranges(force_refresh=True)
         services = sorted({r.get("display_service") or r["service"] for r in all_ranges})
         if not services:
-            await msg.reply_text("⚠️ No active Basha ranges available right now.", parse_mode="Markdown")
+            await msg.reply_text("⚠️ No active ranges available right now. Upload numbers in `/admin` → **Pool Upload (Basha/Core)**.", parse_mode="Markdown")
             return
         btns = [InlineKeyboardButton(srv, callback_data=f"get_srv_{srv}", style=random_btn_style()) for srv in services]
         kb = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        if core_client and CORE_TOKEN:
+            kb.append([InlineKeyboardButton("📡 CORE SMS Status", callback_data="admin_core_status", style=random_btn_style())])
         await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(kb))
     elif "Active Engine" in text:
         await msg.reply_text("⚡ Basha delivery engine is online.", parse_mode="Markdown")
