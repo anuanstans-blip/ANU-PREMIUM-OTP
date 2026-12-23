@@ -199,6 +199,7 @@ def is_allowed_social_sender(sender_name: str) -> bool:
         return False
     return any(kw in lower for kw in SOCIAL_MEDIA_KEYWORDS)
 
+
 # --- Global Name Generator Helper ---
 FIRST_NAMES_1000 = [
     "Getu", "Ashenafi", "Noah", "Darge", "Ethan", "Bereket", "Mason", "Logan",
@@ -222,8 +223,10 @@ LAST_NAMES_1000 = [
     "Mohamed", "Ahmed", "Ali", "Omar", "Hassan", "Hussein", "Ibrahim", "Mahmoud",
 ]
 
+
 def generate_random_english_name() -> tuple[str, str]:
     return random.choice(FIRST_NAMES_1000), random.choice(LAST_NAMES_1000)
+
 
 # --- Database Helper Functions ---
 def db_add_user(user_id: int):
@@ -233,6 +236,7 @@ def db_add_user(user_id: int):
         supabase.table("users").upsert({"user_id": user_id}, on_conflict="user_id").execute()
     except Exception as e:
         logging.error(f"Error saving user to Supabase: {e}")
+
 
 def db_get_all_users() -> list:
     if not supabase:
@@ -244,7 +248,9 @@ def db_get_all_users() -> list:
         logging.error(f"Error fetching users for broadcast: {e}")
         return []
 
+
 _groups_table_missing = False
+
 
 def db_add_group(chat_id: int):
     global _groups_table_missing
@@ -256,6 +262,7 @@ def db_add_group(chat_id: int):
     except Exception as e:
         if "404" in str(e) or "PGRST205" in str(e):
             _groups_table_missing = True
+
 
 def db_get_all_groups() -> list[int]:
     global _groups_table_missing
@@ -273,6 +280,7 @@ def db_get_all_groups() -> list[int]:
             if "404" in str(e) or "PGRST205" in str(e):
                 _groups_table_missing = True
     return list(groups)
+
 
 def db_get_managed_ranges(provider: str = None) -> list:
     if provider == "slvirtual":
@@ -297,6 +305,7 @@ def db_get_managed_ranges(provider: str = None) -> list:
         logging.error(f"Error fetching ranges: {e}")
         return []
 
+
 def db_get_all_managed_ranges() -> list:
     if not supabase:
         return list(DEFAULT_RANGES_ZEBRA) + list(DEFAULT_RANGES_SLV)
@@ -317,6 +326,7 @@ def db_get_all_managed_ranges() -> list:
     except Exception as e:
         logging.error(f"Error fetching SL Virtual managed_ranges: {e}")
     return combined
+
 
 def db_add_managed_range(service: str, country: str, flag: str, range_val: str, provider: str, tag: str = "") -> bool:
     if provider == "slvirtual":
@@ -345,6 +355,7 @@ def db_add_managed_range(service: str, country: str, flag: str, range_val: str, 
         logging.error(f"Error inserting range: {e}")
         return False
 
+
 def db_delete_specific_range(range_val: str, service: str = None, provider: str = None):
     if provider == "slvirtual":
         if not supabase:
@@ -369,6 +380,7 @@ def db_delete_specific_range(range_val: str, service: str = None, provider: str 
     except Exception as e:
         logging.error(f"Error deleting range: {e}")
 
+
 def db_clear_managed_ranges(provider: str):
     if provider == "slvirtual":
         if not supabase:
@@ -387,8 +399,10 @@ def db_clear_managed_ranges(provider: str):
     except Exception as e:
         logging.error(f"Error clearing ranges: {e}")
 
+
 def invalidate_liveaccess_cache():
     _range_cache["updated_at"] = 0.0
+
 
 def find_matching_db_range(phone_number: str, db_ranges: list[dict]) -> dict | None:
     target_digits = re.sub(r"\D", "", phone_number or "")
@@ -400,6 +414,7 @@ def find_matching_db_range(phone_number: str, db_ranges: list[dict]) -> dict | N
             return row
     return None
 
+
 COUNTRY_FLAG_MAP = {
     "ethiopia": ("Ethiopia", "🇪🇹"), "251": ("Ethiopia", "🇪🇹"),
     "ivory coast": ("Ivory Coast", "🇨🇮"), "225": ("Ivory Coast", "🇨🇮"),
@@ -409,6 +424,7 @@ COUNTRY_FLAG_MAP = {
     "usa": ("United States", "🇺🇸"), "1": ("United States", "🇺🇸"),
     "uk": ("United Kingdom", "🇬🇧"), "44": ("United Kingdom", "🇬🇧"),
 }
+
 
 def auto_detect_country_and_flag(country_text: str, phone_or_range: str) -> tuple[str, str]:
     text_clean = (country_text or "").strip().lower()
@@ -421,6 +437,7 @@ def auto_detect_country_and_flag(country_text: str, phone_or_range: str) -> tupl
             return COUNTRY_FLAG_MAP[prefix]
     return country_text if country_text else "Unknown", "🌐"
 
+
 def mask_phone_number(phone: str) -> str:
     digits = re.sub(r"\D", "", phone)
     if len(digits) >= 9:
@@ -429,11 +446,13 @@ def mask_phone_number(phone: str) -> str:
         return f"{digits[:3]}ANU{digits[-2:]}"
     return phone
 
+
 def format_dm_otp_message(phone_number: str, country_name: str = "", flag_icon: str = "") -> str:
     _, resolved_flag = auto_detect_country_and_flag(country_name, phone_number)
     flag_to_use = flag_icon if (flag_icon and flag_icon != "🌐") else resolved_flag
     flag_prefix = f"{flag_to_use} " if (flag_to_use and flag_to_use != "🌐") else ""
     return f"📱 {flag_prefix}`{phone_number}`"
+
 
 def decode_garbled_sms(sms_text: str) -> str:
     text = str(sms_text or "")
@@ -446,6 +465,7 @@ def decode_garbled_sms(sms_text: str) -> str:
     except Exception:
         pass
     return text
+
 
 def format_otp_detail_line(sender: str, msg_text: str) -> str:
     raw = decode_garbled_sms(msg_text or "").strip()
@@ -466,6 +486,7 @@ def format_otp_detail_line(sender: str, msg_text: str) -> str:
             return "📱 IG Oficial apk"
     return " ".join(raw.split()) or "OTP Received"
 
+
 def detect_message_language(text: str) -> str:
     s = decode_garbled_sms(text or "").strip()
     if not s:
@@ -478,6 +499,7 @@ def detect_message_language(text: str) -> str:
         return "Russian"
     return "English"
 
+
 def extract_code(message_text: str) -> str:
     s = decode_garbled_sms(message_text or "").strip()
     if not s:
@@ -488,7 +510,8 @@ def extract_code(message_text: str) -> str:
     match = re.search(r"(?<!\d)\d{4,12}(?!\d)", s)
     return match.group(0) if match else "No code found"
 
-# --- Provider Clients (OTP / Allocation / Polling only; auto-ranging removed) ---
+
+# --- Provider Clients ---
 class ZebraSMSClient:
     def __init__(self, api_key: str):
         self.base_url = ZEBRASMS_BASE_URL.rstrip("/")
@@ -508,6 +531,7 @@ class ZebraSMSClient:
             return r.json() if r.status_code == 200 else {"meta": {"code": -500}}
         except Exception as e:
             return {"meta": {"code": -500, "error": str(e)}}
+
 
 class MKNetworkClient:
     def __init__(self, api_key: str):
@@ -531,6 +555,7 @@ class MKNetworkClient:
         except Exception as e:
             return {"meta": {"code": -500, "error": str(e)}}
 
+
 class ZenexClient:
     def __init__(self, api_key: str):
         self.core_base_url = ZENEX_CORE_BASE_URL.rstrip("/")
@@ -551,6 +576,7 @@ class ZenexClient:
             return r.json() if r.status_code == 200 else {"meta": {"code": r.status_code}}
         except Exception as e:
             return {"meta": {"code": -500, "error": str(e)}}
+
 
 class SLVirtualNumberClient:
     def __init__(self, api_key: str):
@@ -577,6 +603,7 @@ class SLVirtualNumberClient:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
+
 class AxmirSMSClient:
     def __init__(self, api_key: str):
         self.api_key = api_key
@@ -600,6 +627,7 @@ class AxmirSMSClient:
             return r.json() if r.status_code == 200 else {"status": "error"}
         except Exception:
             return {"status": "error"}
+
 
 class BashaClient:
     def __init__(self, token: str, base_url: str = "https://basha.cc"):
@@ -636,6 +664,7 @@ class BashaClient:
         except Exception:
             return []
 
+
 zebrasms_client = ZebraSMSClient(ZEBRASMS_API_KEY) if ZEBRASMS_API_KEY else None
 mknetwork_client = MKNetworkClient(MKNETWORK_API_KEY) if MKNETWORK_API_KEY else None
 zenex_client = ZenexClient(ZENEX_API_KEY) if ZENEX_API_KEY else None
@@ -653,6 +682,7 @@ CNIPRN_NUMBERS_TABLE = os.getenv("CNIPRN_NUMBERS_TABLE", "cniprn_numbers").strip
 CNIPRN_OTPS_TABLE = os.getenv("CNIPRN_OTPS_TABLE", "cniprn_processed_otps").strip(" '\"")
 _cniprn_alloc_lock = threading.Lock()
 
+
 def cniprn_init_db() -> None:
     conn = sqlite3.connect(CNIPRN_DB_NAME)
     c = conn.cursor()
@@ -660,6 +690,7 @@ def cniprn_init_db() -> None:
     c.execute("CREATE TABLE IF NOT EXISTS processed_otps (msg_id TEXT PRIMARY KEY)")
     conn.commit()
     conn.close()
+
 
 def cniprn_get_batches() -> list[tuple[str, str, int, int]]:
     cniprn_init_db()
@@ -669,6 +700,7 @@ def cniprn_get_batches() -> list[tuple[str, str, int, int]]:
     rows = c.fetchall()
     conn.close()
     return [(str(s), str(cn), int(t or 0), int(a or 0)) for s, cn, t, a in rows]
+
 
 def cniprn_delete_batch(service: str, country: str) -> int:
     cniprn_init_db()
@@ -680,6 +712,7 @@ def cniprn_delete_batch(service: str, country: str) -> int:
     conn.close()
     return max(0, int(deleted or 0))
 
+
 def cniprn_clear_all() -> int:
     cniprn_init_db()
     conn = sqlite3.connect(CNIPRN_DB_NAME)
@@ -690,6 +723,7 @@ def cniprn_clear_all() -> int:
     conn.close()
     return max(0, int(deleted or 0))
 
+
 def cniprn_get_available_groups() -> list[tuple[str, str, str, int]]:
     cniprn_init_db()
     conn = sqlite3.connect(CNIPRN_DB_NAME)
@@ -698,6 +732,7 @@ def cniprn_get_available_groups() -> list[tuple[str, str, str, int]]:
     rows = c.fetchall()
     conn.close()
     return [(str(s or "General"), str(cn or "Unknown"), re.sub(r"\D", "", str(p or ""))[:5] or "0", int(cnt or 0)) for s, cn, p, cnt in rows]
+
 
 def cniprn_allocate_number_sync(service: str, country: str, user_id: int | None = None):
     with _cniprn_alloc_lock:
@@ -716,6 +751,7 @@ def cniprn_allocate_number_sync(service: str, country: str, user_id: int | None 
         conn.close()
         return clean_digits, f"+{clean_digits}", str(cnt_val or country or "Unknown")
 
+
 def sb_mark_allocated(phone_number: str, user_id: int) -> None:
     if not supabase:
         return
@@ -724,10 +760,12 @@ def sb_mark_allocated(phone_number: str, user_id: int) -> None:
     except Exception:
         pass
 
+
 # --- Basha Pool ---
 _basha_local_pool: dict[str, dict] = {}
 _basha_seen_msg_ids: set[str] = set()
 _basha_pool_lock = threading.Lock()
+
 
 def basha_sb_pull_all_numbers(force_remote: bool = False) -> list[dict]:
     if supabase and (force_remote or not _basha_local_pool):
@@ -749,6 +787,7 @@ def basha_sb_pull_all_numbers(force_remote: bool = False) -> list[dict]:
             logging.warning(f"[basha supabase] pull failed: {e}")
     return list(_basha_local_pool.values())
 
+
 def basha_sb_mark_allocated(phone_number: str, user_id: int | None) -> None:
     clean_num = re.sub(r"\D", "", str(phone_number or ""))
     if clean_num in _basha_local_pool:
@@ -760,6 +799,7 @@ def basha_sb_mark_allocated(phone_number: str, user_id: int | None) -> None:
         except Exception:
             pass
 
+
 def basha_get_batches() -> list[tuple[str, str, int, int]]:
     rows = basha_sb_pull_all_numbers(force_remote=True)
     grouped: dict[tuple[str, str], list[int]] = {}
@@ -769,6 +809,7 @@ def basha_get_batches() -> list[tuple[str, str, int, int]]:
         if r.get("status") == "available":
             bucket[1] += 1
     return [(k[0], k[1], v[0], v[1]) for k, v in sorted(grouped.items())]
+
 
 def basha_delete_batch(service: str, country: str) -> int:
     rows = basha_sb_pull_all_numbers(force_remote=True)
@@ -783,6 +824,7 @@ def basha_delete_batch(service: str, country: str) -> int:
                 pass
         return len(to_remove)
 
+
 def basha_clear_all() -> int:
     with _basha_pool_lock:
         cnt = len(_basha_local_pool)
@@ -793,6 +835,7 @@ def basha_clear_all() -> int:
             except Exception:
                 pass
         return cnt
+
 
 def basha_get_available_groups() -> list[tuple[str, str, str, int]]:
     rows = basha_sb_pull_all_numbers()
@@ -809,6 +852,7 @@ def basha_get_available_groups() -> list[tuple[str, str, str, int]]:
         grouped[pair][1] += 1
     return [(k[0], k[1], v[0], v[1]) for k, v in sorted(grouped.items())]
 
+
 def basha_allocate_number_sync(service: str, country: str, user_id: int | None = None):
     with _basha_pool_lock:
         rows = basha_sb_pull_all_numbers()
@@ -818,6 +862,7 @@ def basha_allocate_number_sync(service: str, country: str, user_id: int | None =
         clean_digits = re.sub(r"\D", "", str(chosen["phone_number"]))
         basha_sb_mark_allocated(clean_digits, user_id)
         return clean_digits, f"+{clean_digits}", chosen.get("country", country)
+
 
 def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
     provider_label_map = {}
@@ -836,8 +881,9 @@ def _disambiguate_service_labels(raw_items: list[dict]) -> list[dict]:
         out.append(row)
     return out
 
+
 async def _build_live_and_managed_ranges() -> list:
-    """Builds ranges strictly from DB-managed ranges and uploaded CNIPRN/Basha pools (auto-ranging removed)."""
+    """Builds ranges strictly from DB-managed ranges and uploaded CNIPRN/Basha pools."""
     managed_rows = await asyncio.to_thread(db_get_all_managed_ranges)
     combined = []
     for r in managed_rows:
@@ -862,6 +908,7 @@ async def _build_live_and_managed_ranges() -> list:
     _range_cache["updated_at"] = time.monotonic()
     return combined
 
+
 async def get_live_and_managed_ranges(force_refresh: bool = False) -> list:
     now = time.monotonic()
     if not force_refresh and _range_cache["ranges"] and (now - _range_cache["updated_at"]) < RANGE_CACHE_TTL_SECONDS:
@@ -872,9 +919,13 @@ async def get_live_and_managed_ranges(force_refresh: bool = False) -> list:
             return _range_cache["ranges"]
         return await _build_live_and_managed_ranges()
 
+
 BUTTON_STYLES = ("success", "primary", "danger")
+
+
 def random_btn_style() -> str:
     return random.choice(BUTTON_STYLES)
+
 
 def get_main_keyboard():
     return ReplyKeyboardMarkup([
@@ -883,7 +934,9 @@ def get_main_keyboard():
         [KeyboardButton("🔐 2FA Online", style=random_btn_style()), KeyboardButton("🎧 Support Hub", style=random_btn_style())],
     ], resize_keyboard=True)
 
+
 _cached_bot_username: str | None = None
+
 
 async def get_cached_bot_username(bot) -> str:
     global _cached_bot_username
@@ -892,6 +945,7 @@ async def get_cached_bot_username(bot) -> str:
         _cached_bot_username = (me.username or "").lstrip("@")
     return _cached_bot_username
 
+
 async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = True) -> InlineKeyboardMarkup:
     bot_username = await get_cached_bot_username(bot)
     first_row = [InlineKeyboardButton(f"📋 Copy {otp_code}", copy_text=CopyTextButton(text=str(otp_code)), style=random_btn_style())]
@@ -899,8 +953,10 @@ async def build_channel_keyboard(bot, otp_code: str, include_bot_button: bool = 
         first_row.append(InlineKeyboardButton("🤖 Bot", url=f"https://t.me/{bot_username}", style=random_btn_style()))
     return InlineKeyboardMarkup([first_row, [InlineKeyboardButton("👨💻 Developer", url="https://t.me/anstans", style=random_btn_style())]])
 
+
 async def dispatch_otp(app, allocation_info, target_number, otp_code, sender, msg_text):
     await otp_dispatch_queue.put((allocation_info, target_number, otp_code, sender, msg_text))
+
 
 async def dispatch_consumer_loop(app):
     while True:
@@ -930,6 +986,7 @@ async def dispatch_consumer_loop(app):
             logging.error(f"Error in consumer loop: {e}")
             await asyncio.sleep(0.05)
 
+
 async def global_zebrasms_poller(app):
     while True:
         try:
@@ -949,6 +1006,7 @@ async def global_zebrasms_poller(app):
         except Exception as e:
             logging.error(f"ZebraSMS poller error: {e}")
         await asyncio.sleep(1.5)
+
 
 async def global_basha_poller(app):
     await asyncio.to_thread(basha_sb_pull_all_numbers, True)
@@ -973,6 +1031,8 @@ async def global_basha_poller(app):
             logging.error(f"Basha poller error: {e}")
         await asyncio.sleep(2.5)
 
+
+# --- Bot Handlers ---
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     asyncio.create_task(asyncio.to_thread(db_add_user, user.id))
@@ -982,11 +1042,139 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=get_main_keyboard(),
     )
 
+
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if ADMIN_ID and update.effective_user.id != ADMIN_ID:
+        return
+    ranges = await get_live_and_managed_ranges(force_refresh=True)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 Refresh Ranges", callback_data="admin_refresh", style=random_btn_style())],
+        [InlineKeyboardButton("📊 Stats", callback_data="admin_stats", style=random_btn_style())],
+    ])
+    await update.message.reply_text(
+        f"🛠 *Admin Panel*\n\n"
+        f"• Loaded ranges: `{len(ranges)}`\n"
+        f"• Active allocations: `{len(active_allocations)}`\n"
+        f"• Known groups: `{len(known_group_ids)}`",
+        parse_mode="Markdown",
+        reply_markup=kb,
+    )
+
+
+async def handle_callback_query(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data or ""
+    user_id = update.effective_user.id
+    chat_id = query.message.chat_id if query.message else user_id
+
+    if data == "admin_refresh":
+        if ADMIN_ID and user_id != ADMIN_ID:
+            return
+        ranges = await get_live_and_managed_ranges(force_refresh=True)
+        await query.edit_message_text(f"✅ Ranges refreshed. Total loaded: `{len(ranges)}`", parse_mode="Markdown")
+        return
+
+    if data == "admin_stats":
+        if ADMIN_ID and user_id != ADMIN_ID:
+            return
+        await query.edit_message_text(
+            f"📊 *Bot Stats*\n\n• Active allocations: `{len(active_allocations)}`\n• Seen OTPs: `{len(seen_messages)}`\n• Known groups: `{len(known_group_ids)}`",
+            parse_mode="Markdown",
+        )
+        return
+
+    if data.startswith("get_srv_"):
+        srv = data[len("get_srv_"):]
+        ranges = await get_live_and_managed_ranges()
+        matches = [r for r in ranges if (r.get("display_service") or r["service"]) == srv]
+        if not matches:
+            await query.edit_message_text("⚠ No numbers available for this service.")
+            return
+        btns = [
+            InlineKeyboardButton(
+                f"{r.get('flag', '🌐')} {r.get('country', 'Unknown')} ({r.get('range', '')})",
+                callback_data=f"get_num_{r.get('provider', 'zebrasms')}|{r.get('service')}|{r.get('range')}|{r.get('country')}",
+                style=random_btn_style(),
+            )
+            for r in matches
+        ]
+        await query.edit_message_text(
+            f"🌍 *Select a Country for {srv}:*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[b] for b in btns]),
+        )
+        return
+
+    if data.startswith("get_num_"):
+        payload = data[len("get_num_"):].split("|")
+        if len(payload) < 4:
+            await query.edit_message_text("⚠ Invalid selection.")
+            return
+        provider, service, range_val, country = payload[0], payload[1], payload[2], payload[3]
+        c_name, flag = auto_detect_country_and_flag(country, range_val)
+
+        if provider == "cniprn":
+            res = await asyncio.to_thread(cniprn_allocate_number_sync, service, country, user_id)
+            if not res:
+                await query.edit_message_text("⚠ No available numbers in CNIPRN pool for this selection.")
+                return
+            clean_digits, formatted_num, resolved_country = res
+            active_allocations[f"{user_id}_{clean_digits}"] = {
+                "user_id": user_id, "chat_id": chat_id, "number": formatted_num,
+                "service": service, "country": resolved_country, "flag": flag, "provider": "cniprn",
+            }
+            await query.edit_message_text(f"✅ *Number Allocated*\n📱 {flag} `{formatted_num}`\n⏳ Waiting for OTP...", parse_mode="Markdown")
+            return
+
+        if provider == "basha":
+            res = await asyncio.to_thread(basha_allocate_number_sync, service, country, user_id)
+            if not res:
+                await query.edit_message_text("⚠ No available numbers in Basha pool for this selection.")
+                return
+            clean_digits, formatted_num, resolved_country = res
+            active_allocations[f"{user_id}_{clean_digits}"] = {
+                "user_id": user_id, "chat_id": chat_id, "number": formatted_num,
+                "service": service, "country": resolved_country, "flag": flag, "provider": "basha",
+            }
+            await query.edit_message_text(f"✅ *Number Allocated*\n📱 {flag} `{formatted_num}`\n⏳ Waiting for OTP...", parse_mode="Markdown")
+            return
+
+        if provider == "zebrasms" and zebrasms_client:
+            await query.edit_message_text(f"⏳ Requesting `{service}` number for *{c_name}*...", parse_mode="Markdown")
+            resp = await zebrasms_client.get_number(range_val)
+            if isinstance(resp, dict) and resp.get("meta", {}).get("code") == 0:
+                num = str((resp.get("data") or {}).get("number") or "")
+                if num:
+                    clean_num = re.sub(r"\D", "", num)
+                    active_allocations[f"{user_id}_{clean_num}"] = {
+                        "user_id": user_id, "chat_id": chat_id, "number": num,
+                        "service": service, "country": c_name, "flag": flag, "provider": "zebrasms",
+                    }
+                    await query.edit_message_text(f"✅ *Number Allocated*\n📱 {flag} `{num}`\n⏳ Waiting for OTP...", parse_mode="Markdown")
+                    return
+            await query.edit_message_text("⚠ Failed to allocate number from provider.")
+            return
+
+        await query.edit_message_text(f"⚠ Provider `{provider}` is not configured or out of stock.", parse_mode="Markdown")
+
+
 async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     if not msg or not msg.text:
         return
     text = msg.text.strip()
+
+    if context.user_data.get("waiting_for_2fa"):
+        context.user_data["waiting_for_2fa"] = False
+        secret = re.sub(r"\s+", "", text).upper()
+        try:
+            code = pyotp.TOTP(secret).now()
+            await msg.reply_text(f"🔐 *2FA Code:* `{code}`", parse_mode="Markdown")
+        except Exception:
+            await msg.reply_text("⚠ Invalid 2FA secret key. Please try again.")
+        return
+
     if "Get Number" in text:
         ranges = await get_live_and_managed_ranges()
         services = sorted({r.get("display_service") or r["service"] for r in ranges})
@@ -994,7 +1182,11 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             await msg.reply_text("⚠ No active ranges available.", parse_mode="Markdown")
             return
         btns = [InlineKeyboardButton(srv, callback_data=f"get_srv_{srv}", style=random_btn_style()) for srv in services]
-        await msg.reply_text("📱 *Select a Service:*", parse_mode="Markdown", reply_markup=InlineKeyboardMarkup([btns[i:i+2] for i in range(0, len(btns), 2)]))
+        await msg.reply_text(
+            "📱 *Select a Service:*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([btns[i:i+2] for i in range(0, len(btns), 2)]),
+        )
     elif "Active Engine" in text:
         await msg.reply_text("⚡ Active delivery engines are online and ready.", parse_mode="Markdown")
     elif "Live Feed" in text:
@@ -1003,10 +1195,11 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         bot_u = await get_cached_bot_username(context.bot)
         await msg.reply_text(f"🎁 *Referral Link:*\n`https://t.me/{bot_u}?start={msg.chat_id}`", parse_mode="Markdown")
     elif "2FA Online" in text:
-        (context.user_data if isinstance(context.user_data, dict) else {})["waiting_for_2fa"] = True
+        context.user_data["waiting_for_2fa"] = True
         await msg.reply_text("🔐 *Send your 2FA Secret Key:*", parse_mode="Markdown")
     elif "Support Hub" in text:
         await msg.reply_text(f"🎧 *Support Hub:* {SUPPORT_USERNAME}", parse_mode="Markdown")
+
 
 async def _start_background_workers(application) -> None:
     await get_cached_bot_username(application.bot)
@@ -1014,8 +1207,10 @@ async def _start_background_workers(application) -> None:
     application.create_task(global_zebrasms_poller(application))
     application.create_task(global_basha_poller(application))
 
+
 async def post_init(application):
     asyncio.create_task(_start_background_workers(application))
+
 
 async def post_shutdown(application) -> None:
     if _shared_http_client and not _shared_http_client.is_closed:
@@ -1028,9 +1223,12 @@ async def post_shutdown(application) -> None:
             except Exception:
                 pass
 
+
 if __name__ == "__main__":
     keep_alive()
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown).build()
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("admin", admin_command))
+    app.add_handler(CallbackQueryHandler(handle_callback_query))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
     app.run_polling(drop_pending_updates=True)
