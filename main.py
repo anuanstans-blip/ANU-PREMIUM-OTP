@@ -2232,7 +2232,6 @@ async def global_slv_poller(app):
                                 _slv_seen_ids.clear()
                             _slv_seen_ids.add(uid)
                             await dispatch_otp(app, info, target_num, otp_code, sender, msg_text)
-                            active_allocations.pop(alloc_key, None)
                         if latest_ts:
                             last_since = latest_ts
         except Exception as e:
@@ -3032,16 +3031,6 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             country_hint = matched.get("country", "")
 
         if is_change:
-            if slv_client:
-                stale_keys = [
-                    k for k, v in list(active_allocations.items())
-                    if v.get("chat_id") == chat_id and v.get("provider") == "slvirtual" and v.get("rental_id")
-                ]
-                for k in stale_keys:
-                    info = active_allocations.pop(k, None) or {}
-                    rid = info.get("rental_id")
-                    if rid:
-                        asyncio.create_task(slv_client.cancel_rental(str(rid)))
             try:
                 await query.message.delete()
             except Exception:
@@ -3128,7 +3117,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
                 ])
                 allocated_msg = await loading_slv.edit_text(
-                    f"✅ **Allocated (1x) via SLVIRTUAL!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`\n🏷 `{rental_id}`",
+                    f"✅ **Allocated (1x)!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`\n🏷 `{rental_id}`",
                     parse_mode="Markdown",
                     reply_markup=kb,
                 )
@@ -3177,7 +3166,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
         ])
         allocated_msg = await loading_msg.edit_text(
-            f"✅ **Allocated (1x) via {prov_val.upper()}!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`",
+            f"✅ **Allocated (1x)!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`",
             parse_mode="Markdown",
             reply_markup=kb,
         )
