@@ -2154,7 +2154,7 @@ class SLVirtualNumberClient:
         if tag:
             payload["tag"] = tag
         if country_code:
-            iso = normalize_iso_country_code(country_code)
+            iso = _normalize_slv_iso(country_code, "", range_val)
             if iso:
                 payload["countryCode"] = iso
         return await self._request("POST", "/api/v1/developer/rent", json_body=payload)
@@ -2182,6 +2182,12 @@ class SLVirtualNumberClient:
 
     async def available_countries(self, service: str = "any") -> dict:
         return await self._request("GET", "/api/v1/developer/available-countries", params={"service": service})
+
+    async def available_tags(self, country_code: str, service: str = "any") -> dict:
+        iso = _normalize_slv_iso(country_code)
+        if not iso:
+            return {"status": "error", "message": "Missing ISO countryCode"}
+        return await self._request("GET", "/api/v1/developer/available-tags", params={"countryCode": iso, "service": service})
 
 
 slv_client = SLVirtualNumberClient(SLV_API_KEY, SLV_BASE_URL) if SLV_API_KEY else None
@@ -3035,13 +3041,51 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             if not slv_client:
                 await query.message.reply_text("⚠️ `SLV_API_KEY` is not configured.", parse_mode="Markdown")
                 return
+            loading_slv = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"⏳ Requesting SL Virtual number for `{country_hint or selected_range}`...",
+                parse_mode="Markdown",
+            )
             c_code = _normalize_slv_iso(matched.get("country_code") or "", country_hint, selected_range) or None
+            tag_hint = (matched.get("tag") or "").strip() or None
+            srv_hint = (srv_name or "").strip()
+            srv_api = "ANY (All Services)" if (not srv_hint or srv_hint.lower() == "any") else srv_hint
+
+            # Attempt 1: exact rangePrefix + tag + countryCode
             res = await slv_client.rent_number(
                 range_val=selected_range,
-                service=srv_name or "ANY (All Services)",
-                tag=matched.get("tag") or None,
+                service=srv_api,
+                tag=tag_hint,
                 country_code=c_code,
             )
+
+            # Attempt 2: if no stock / tag mismatch, try available-tags for countryCode
+            if not (isinstance(res, dict) and res.get("status") == "success") and c_code:
+                tags_resp = await slv_client.available_tags(country_code=c_code, service="any")
+                tag_candidates = [
+                    str(t.get("tag") or "").strip()
+                    for t in (tags_resp.get("data") or [])
+                    if isinstance(t, dict) and t.get("tag")
+                ] if isinstance(tags_resp, dict) and tags_resp.get("status") == "success" else []
+                for t_cand in tag_candidates[:4]:
+                    res = await slv_client.rent_number(
+                        range_val=selected_range,
+                        service=srv_api,
+                        tag=t_cand,
+                        country_code=c_code,
+                    )
+                    if isinstance(res, dict) and res.get("status") == "success":
+                        break
+
+            # Attempt 3: countryCode + ANY (All Services) without strict rangePrefix
+            if not (isinstance(res, dict) and res.get("status") == "success") and c_code:
+                res = await slv_client.rent_number(
+                    range_val="",
+                    service="ANY (All Services)",
+                    tag=None,
+                    country_code=c_code,
+                )
+
             if isinstance(res, dict) and res.get("status") == "success":
                 d = res.get("data") or {}
                 phone = str(d.get("phoneNumber") or "")
@@ -3049,7 +3093,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                 clean_digits = re.sub(r"\D", "", phone)
                 c_name, flag_icon = auto_detect_country_and_flag(d.get("country") or country_hint, phone or selected_range)
                 fname, lname = generate_random_english_name()
-                alloc_key = f"slv_{{rental_id or clean_digits}}"
+                alloc_key = f"slv_{rental_id or clean_digits}"
                 active_allocations[alloc_key] = {
                     "chat_id": chat_id,
                     "country": c_name,
@@ -3060,21 +3104,25 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     "request_id": None,
                     "rental_id": rental_id,
                     "first_name": fname,
-                    "tag": matched.get("tag") or "SLVIRTUAL",
+                    "tag": d.get("tag") or matched.get("tag") or "SLVIRTUAL",
                 }
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{flag_icon} {phone}", copy_text=CopyTextButton(text=phone), style=random_btn_style())],
                     [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
                 ])
-                allocated_msg = await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=f"✅ **Allocated (1x) via SLVIRTUAL!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`\n🏷 `{rental_id}`",
+                allocated_msg = await loading_slv.edit_text(
+                    f"✅ **Allocated (1x) via SLVIRTUAL!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`\n🏷 `{rental_id}`",
                     parse_mode="Markdown",
                     reply_markup=kb,
                 )
                 asyncio.create_task(auto_delete_allocation_message(context, chat_id, allocated_msg.message_id, [alloc_key]))
             else:
-                await query.message.reply_text(f"❌ SL Virtual rent failed: `{(res or {}).get('message', 'error')}`", parse_mode="Markdown")
+                err_msg = (res or {}).get("message", "No numbers available")
+                await loading_slv.edit_text(
+                    f"❌ SL Virtual rent failed (`{c_code or selected_range}`): `{err_msg}`",
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())]]),
+                )
             return
         loading_msg = await context.bot.send_message(chat_id=chat_id, text=f"⏳ Requesting Basha number for `{selected_range}`...", parse_mode="Markdown")
         alloc_res = await basha_allocate_number_async(srv_name, country_hint, user_id=chat_id)
