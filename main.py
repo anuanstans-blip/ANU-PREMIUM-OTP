@@ -30,25 +30,25 @@ from telegram.ext import (
 )
 
 # --- Configuration via Environment Variables ---
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(" '\"")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(' "\'')
 
-_admin_raw = os.getenv("ADMIN_ID", "0").strip(" '\"")
+_admin_raw = os.getenv("ADMIN_ID", "0").strip(' "\'')
 ADMIN_ID = int(_admin_raw) if _admin_raw.isdigit() else 0
 
-_channel_raw = os.getenv("CHANNEL_CHAT_ID", "0").strip(" '\"")
+_channel_raw = os.getenv("CHANNEL_CHAT_ID", "0").strip(' "\'')
 CHANNEL_CHAT_ID = int(_channel_raw) if _channel_raw.lstrip("-").isdigit() else 0
 
-CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/").strip(" '\"")
+CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/").strip(' "\'')
 
-SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '\"")
-SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" '\"")
+SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(' "\'')
+SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(' "\'')
 
-SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
+SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(' "\'')
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '\"")
-SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip(" '\"")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(' "\'')
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "").strip(' "\'')
 
-_groups_raw = os.getenv("BROADCAST_GROUP_IDS", "").strip(" '\"")
+_groups_raw = os.getenv("BROADCAST_GROUP_IDS", "").strip(' "\'')
 known_group_ids: set[int] = {
     int(gid.strip())
     for gid in _groups_raw.split(",")
@@ -57,7 +57,7 @@ known_group_ids: set[int] = {
 
 
 def _load_force_join_chats() -> list[dict]:
-    raw = os.getenv("FORCE_JOIN_CHATS", "").strip(" '\"")
+    raw = os.getenv("FORCE_JOIN_CHATS", "").strip(' "\'')
     parsed: list[dict] = []
     if not raw:
         return parsed
@@ -86,15 +86,15 @@ def _load_force_join_chats() -> list[dict]:
             entry = entry.strip()
             if not entry:
                 continue
-            parts = [p.strip() for p in entry.split("|")]
-            cid_raw = parts[0]
+            parts_e = [p.strip() for p in entry.split("|")]
+            cid_raw = parts_e[0]
             if not cid_raw:
                 continue
             cid = int(cid_raw) if cid_raw.lstrip("-").isdigit() else cid_raw
-            url = parts[1] if len(parts) > 1 and parts[1] else (
+            url = parts_e[1] if len(parts_e) > 1 and parts_e[1] else (
                 f"https://t.me/{cid_raw.lstrip('@')}" if isinstance(cid, str) else ""
             )
-            title = parts[2] if len(parts) > 2 and parts[2] else f"Channel / Group {idx}"
+            title = parts_e[2] if len(parts_e) > 2 and parts_e[2] else f"Channel / Group {idx}"
             if url:
                 parsed.append({"chat_id": cid, "url": url, "title": title})
     return parsed
@@ -142,209 +142,64 @@ DEFAULT_RANGES_SLV = [
 
 # --- Comprehensive World Country & Flag Map ---
 COUNTRY_FLAG_MAP = {
-    # Africa
-    "algeria": ("Algeria", "🇩🇿"), "dz": ("Algeria", "🇩🇿"), "213": ("Algeria", "🇩🇿"),
-    "angola": ("Angola", "🇦🇴"), "ao": ("Angola", "🇦🇴"), "244": ("Angola", "🇦🇴"),
-    "benin": ("Benin", "🇧🇯"), "bj": ("Benin", "🇧🇯"), "229": ("Benin", "🇧🇯"),
-    "botswana": ("Botswana", "🇧🇼"), "bw": ("Botswana", "🇧🇼"), "267": ("Botswana", "🇧🇼"),
-    "burkina faso": ("Burkina Faso", "🇧🇫"), "bf": ("Burkina Faso", "🇧🇫"), "226": ("Burkina Faso", "🇧🇫"),
-    "burundi": ("Burundi", "🇧🇮"), "bi": ("Burundi", "🇧🇮"), "257": ("Burundi", "🇧🇮"),
-    "cameroon": ("Cameroon", "🇨🇲"), "cm": ("Cameroon", "🇨🇲"), "237": ("Cameroon", "🇨🇲"),
-    "cape verde": ("Cape Verde", "🇨🇻"), "cv": ("Cape Verde", "🇨🇻"), "238": ("Cape Verde", "🇨🇻"),
-    "central african republic": ("Central African Republic", "🇨🇫"), "cf": ("Central African Republic", "🇨🇫"), "236": ("Central African Republic", "🇨🇫"),
-    "chad": ("Chad", "🇹🇩"), "td": ("Chad", "🇹🇩"), "235": ("Chad", "🇹🇩"),
-    "comoros": ("Comoros", "🇰🇲"), "km": ("Comoros", "🇰🇲"), "269": ("Comoros", "🇰🇲"),
-    "congo": ("Congo", "🇨🇬"), "cg": ("Congo", "🇨🇬"), "242": ("Congo", "🇨🇬"),
-    "dr congo": ("DR Congo", "🇨🇩"), "cd": ("DR Congo", "🇨🇩"), "243": ("DR Congo", "🇨🇩"),
-    "djibouti": ("Djibouti", "🇩🇯"), "dj": ("Djibouti", "🇩🇯"), "253": ("Djibouti", "🇩🇯"),
-    "egypt": ("Egypt", "🇪🇬"), "eg": ("Egypt", "🇪🇬"), "20": ("Egypt", "🇪🇬"),
-    "equatorial guinea": ("Equatorial Guinea", "🇬🇶"), "gq": ("Equatorial Guinea", "🇬🇶"), "240": ("Equatorial Guinea", "🇬🇶"),
-    "eritrea": ("Eritrea", "🇪🇷"), "er": ("Eritrea", "🇪🇷"), "291": ("Eritrea", "🇪🇷"),
-    "eswatini": ("Eswatini", "🇸🇿"), "swaziland": ("Eswatini", "🇸🇿"), "sz": ("Eswatini", "🇸🇿"), "268": ("Eswatini", "🇸🇿"),
+    "haiti": ("Haiti", "🇭🇹"), "hait": ("Haiti", "🇭🇹"), "ht": ("Haiti", "🇭🇹"), "509": ("Haiti", "🇭🇹"),
+    "italy": ("Italy", "🇮🇹"), "it": ("Italy", "🇮🇹"), "39": ("Italy", "🇮🇹"),
     "ethiopia": ("Ethiopia", "🇪🇹"), "et": ("Ethiopia", "🇪🇹"), "251": ("Ethiopia", "🇪🇹"),
-    "gabon": ("Gabon", "🇬🇦"), "ga": ("Gabon", "🇬🇦"), "241": ("Gabon", "🇬🇦"),
-    "gambia": ("Gambia", "🇬🇲"), "gm": ("Gambia", "🇬🇲"), "220": ("Gambia", "🇬🇲"),
-    "ghana": ("Ghana", "🇬🇭"), "gh": ("Ghana", "🇬🇭"), "233": ("Ghana", "🇬🇭"),
-    "guinea": ("Guinea", "🇬🇳"), "gn": ("Guinea", "🇬🇳"), "224": ("Guinea", "🇬🇳"),
-    "guinea-bissau": ("Guinea-Bissau", "🇬🇼"), "gw": ("Guinea-Bissau", "🇬🇼"), "245": ("Guinea-Bissau", "🇬🇼"),
-    "ivory coast": ("Ivory Coast", "🇨🇮"), "cote d'ivoire": ("Ivory Coast", "🇨🇮"), "ci": ("Ivory Coast", "🇨🇮"), "225": ("Ivory Coast", "🇨🇮"),
-    "kenya": ("Kenya", "🇰🇪"), "ke": ("Kenya", "🇰🇪"), "254": ("Kenya", "🇰🇪"),
-    "lesotho": ("Lesotho", "🇱🇸"), "ls": ("Lesotho", "🇱🇸"), "266": ("Lesotho", "🇱🇸"),
-    "liberia": ("Liberia", "🇱🇷"), "lr": ("Liberia", "🇱🇷"), "231": ("Liberia", "🇱🇷"),
-    "libya": ("Libya", "🇱🇾"), "ly": ("Libya", "🇱🇾"), "218": ("Libya", "🇱🇾"),
-    "madagascar": ("Madagascar", "🇲🇬"), "mg": ("Madagascar", "🇲🇬"), "261": ("Madagascar", "🇲🇬"),
-    "malawi": ("Malawi", "🇲🇼"), "mw": ("Malawi", "🇲🇼"), "265": ("Malawi", "🇲🇼"),
-    "mali": ("Mali", "🇲🇱"), "ml": ("Mali", "🇲🇱"), "223": ("Mali", "🇲🇱"),
-    "mauritania": ("Mauritania", "🇲🇷"), "mr": ("Mauritania", "🇲🇷"), "222": ("Mauritania", "🇲🇷"),
-    "mauritius": ("Mauritius", "🇲🇺"), "mu": ("Mauritius", "🇲🇺"), "230": ("Mauritius", "🇲🇺"),
-    "morocco": ("Morocco", "🇲🇦"), "ma": ("Morocco", "🇲🇦"), "212": ("Morocco", "🇲🇦"),
-    "mozambique": ("Mozambique", "🇲🇿"), "mz": ("Mozambique", "🇲🇿"), "258": ("Mozambique", "🇲🇿"),
-    "namibia": ("Namibia", "🇳🇦"), "na": ("Namibia", "🇳🇦"), "264": ("Namibia", "🇳🇦"),
-    "niger": ("Niger", "🇳🇪"), "ne": ("Niger", "🇳🇪"), "227": ("Niger", "🇳🇪"),
+    "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"), "1": ("United States", "🇺🇸"),
+    "uk": ("United Kingdom", "🇬🇧"), "united kingdom": ("United Kingdom", "🇬🇧"), "gb": ("United Kingdom", "🇬🇧"), "44": ("United Kingdom", "🇬🇧"),
     "nigeria": ("Nigeria", "🇳🇬"), "ng": ("Nigeria", "🇳🇬"), "234": ("Nigeria", "🇳🇬"),
-    "rwanda": ("Rwanda", "🇷🇼"), "rw": ("Rwanda", "🇷🇼"), "250": ("Rwanda", "🇷🇼"),
-    "sao tome": ("Sao Tome and Principe", "🇸🇹"), "st": ("Sao Tome and Principe", "🇸🇹"), "239": ("Sao Tome and Principe", "🇸🇹"),
-    "senegal": ("Senegal", "🇸🇳"), "sn": ("Senegal", "🇸🇳"), "221": ("Senegal", "🇸🇳"),
-    "seychelles": ("Seychelles", "🇸🇨"), "sc": ("Seychelles", "🇸🇨"), "248": ("Seychelles", "🇸🇨"),
-    "sierra leone": ("Sierra Leone", "🇸🇱"), "sl": ("Sierra Leone", "🇸🇱"), "232": ("Sierra Leone", "🇸🇱"),
-    "somalia": ("Somalia", "🇸🇴"), "so": ("Somalia", "🇸🇴"), "252": ("Somalia", "🇸🇴"),
-    "south africa": ("South Africa", "🇿🇦"), "za": ("South Africa", "🇿🇦"), "27": ("South Africa", "🇿🇦"),
-    "south sudan": ("South Sudan", "🇸🇸"), "ss": ("South Sudan", "🇸🇸"), "211": ("South Sudan", "🇸🇸"),
-    "sudan": ("Sudan", "🇸🇩"), "sd": ("Sudan", "🇸🇩"), "249": ("Sudan", "🇸🇩"),
-    "tanzania": ("Tanzania", "🇹🇿"), "tz": ("Tanzania", "🇹🇿"), "255": ("Tanzania", "🇹🇿"),
-    "togo": ("Togo", "🇹🇬"), "tg": ("Togo", "🇹🇬"), "228": ("Togo", "🇹🇬"),
-    "tunisia": ("Tunisia", "🇹🇳"), "tn": ("Tunisia", "🇹🇳"), "216": ("Tunisia", "🇹🇳"),
-    "uganda": ("Uganda", "🇺🇬"), "ug": ("Uganda", "🇺🇬"), "256": ("Uganda", "🇺🇬"),
-    "zambia": ("Zambia", "🇿🇲"), "zm": ("Zambia", "🇿🇲"), "260": ("Zambia", "🇿🇲"),
-    "zimbabwe": ("Zimbabwe", "🇿🇼"), "zw": ("Zimbabwe", "🇿🇼"), "263": ("Zimbabwe", "🇿🇼"),
-    # Asia & Middle East
-    "afghanistan": ("Afghanistan", "🇦🇫"), "af": ("Afghanistan", "🇦🇫"), "93": ("Afghanistan", "🇦🇫"),
-    "armenia": ("Armenia", "🇦🇲"), "am": ("Armenia", "🇦🇲"), "374": ("Armenia", "🇦🇲"),
-    "azerbaijan": ("Azerbaijan", "🇦🇿"), "az": ("Azerbaijan", "🇦🇿"), "994": ("Azerbaijan", "🇦🇿"),
-    "bahrain": ("Bahrain", "🇧🇭"), "bh": ("Bahrain", "🇧🇭"), "973": ("Bahrain", "🇧🇭"),
-    "bangladesh": ("Bangladesh", "🇧🇩"), "bd": ("Bangladesh", "🇧🇩"), "880": ("Bangladesh", "🇧🇩"),
-    "bhutan": ("Bhutan", "🇧🇹"), "bt": ("Bhutan", "🇧🇹"), "975": ("Bhutan", "🇧🇹"),
-    "brunei": ("Brunei", "🇧🇳"), "bn": ("Brunei", "🇧🇳"), "673": ("Brunei", "🇧🇳"),
-    "cambodia": ("Cambodia", "🇰🇭"), "kh": ("Cambodia", "🇰🇭"), "855": ("Cambodia", "🇰🇭"),
-    "china": ("China", "🇨🇳"), "cn": ("China", "🇨🇳"), "86": ("China", "🇨🇳"),
-    "cyprus": ("Cyprus", "🇨🇾"), "cy": ("Cyprus", "🇨🇾"), "357": ("Cyprus", "🇨🇾"),
-    "georgia": ("Georgia", "🇬🇪"), "ge": ("Georgia", "🇬🇪"), "995": ("Georgia", "🇬🇪"),
-    "hong kong": ("Hong Kong", "🇭🇰"), "hk": ("Hong Kong", "🇭🇰"), "852": ("Hong Kong", "🇭🇰"),
+    "kenya": ("Kenya", "🇰🇪"), "ke": ("Kenya", "🇰🇪"), "254": ("Kenya", "🇰🇪"),
+    "ghana": ("Ghana", "🇬🇭"), "gh": ("Ghana", "🇬🇭"), "233": ("Ghana", "🇬🇭"),
+    "egypt": ("Egypt", "🇪🇬"), "eg": ("Egypt", "🇪🇬"), "20": ("Egypt", "🇪🇬"),
     "india": ("India", "🇮🇳"), "in": ("India", "🇮🇳"), "91": ("India", "🇮🇳"),
     "indonesia": ("Indonesia", "🇮🇩"), "id": ("Indonesia", "🇮🇩"), "62": ("Indonesia", "🇮🇩"),
-    "iran": ("Iran", "🇮🇷"), "ir": ("Iran", "🇮🇷"), "98": ("Iran", "🇮🇷"),
-    "iraq": ("Iraq", "🇮🇶"), "iq": ("Iraq", "🇮🇶"), "964": ("Iraq", "🇮🇶"),
-    "israel": ("Israel", "🇮🇱"), "il": ("Israel", "🇮🇱"), "972": ("Israel", "🇮🇱"),
-    "japan": ("Japan", "🇯🇵"), "jp": ("Japan", "🇯🇵"), "81": ("Japan", "🇯🇵"),
-    "jordan": ("Jordan", "🇯🇴"), "jo": ("Jordan", "🇯🇴"), "962": ("Jordan", "🇯🇴"),
-    "kazakhstan": ("Kazakhstan", "🇰🇿"), "kz": ("Kazakhstan", "🇰🇿"), "77": ("Kazakhstan", "🇰🇿"),
-    "kuwait": ("Kuwait", "🇰🇼"), "kw": ("Kuwait", "🇰🇼"), "965": ("Kuwait", "🇰🇼"),
-    "kyrgyzstan": ("Kyrgyzstan", "🇰🇬"), "kg": ("Kyrgyzstan", "🇰🇬"), "996": ("Kyrgyzstan", "🇰🇬"),
-    "laos": ("Laos", "🇱🇦"), "la": ("Laos", "🇱🇦"), "856": ("Laos", "🇱🇦"),
-    "lebanon": ("Lebanon", "🇱🇧"), "lb": ("Lebanon", "🇱🇧"), "961": ("Lebanon", "🇱🇧"),
-    "macau": ("Macau", "🇲🇴"), "mo": ("Macau", "🇲🇴"), "853": ("Macau", "🇲🇴"),
-    "malaysia": ("Malaysia", "🇲🇾"), "my": ("Malaysia", "🇲🇾"), "60": ("Malaysia", "🇲🇾"),
-    "maldives": ("Maldives", "🇲🇻"), "mv": ("Maldives", "🇲🇻"), "960": ("Maldives", "🇲🇻"),
-    "mongolia": ("Mongolia", "🇲🇳"), "mn": ("Mongolia", "🇲🇳"), "976": ("Mongolia", "🇲🇳"),
-    "myanmar": ("Myanmar", "🇲🇲"), "burma": ("Myanmar", "🇲🇲"), "mm": ("Myanmar", "🇲🇲"), "95": ("Myanmar", "🇲🇲"),
-    "nepal": ("Nepal", "🇳🇵"), "np": ("Nepal", "🇳🇵"), "977": ("Nepal", "🇳🇵"),
-    "north korea": ("North Korea", "🇰🇵"), "kp": ("North Korea", "🇰🇵"), "850": ("North Korea", "🇰🇵"),
-    "oman": ("Oman", "🇴🇲"), "om": ("Oman", "🇴🇲"), "968": ("Oman", "🇴🇲"),
-    "pakistan": ("Pakistan", "🇵🇰"), "pk": ("Pakistan", "🇵🇰"), "92": ("Pakistan", "🇵🇰"),
-    "palestine": ("Palestine", "🇵🇸"), "ps": ("Palestine", "🇵🇸"), "970": ("Palestine", "🇵🇸"),
     "philippines": ("Philippines", "🇵🇭"), "ph": ("Philippines", "🇵🇭"), "63": ("Philippines", "🇵🇭"),
-    "qatar": ("Qatar", "🇶🇦"), "qa": ("Qatar", "🇶🇦"), "974": ("Qatar", "🇶🇦"),
-    "saudi arabia": ("Saudi Arabia", "🇸🇦"), "sa": ("Saudi Arabia", "🇸🇦"), "966": ("Saudi Arabia", "🇸🇦"),
-    "singapore": ("Singapore", "🇸🇬"), "sg": ("Singapore", "🇸🇬"), "65": ("Singapore", "🇸🇬"),
-    "south korea": ("South Korea", "🇰🇷"), "korea": ("South Korea", "🇰🇷"), "kr": ("South Korea", "🇰🇷"), "82": ("South Korea", "🇰🇷"),
-    "sri lanka": ("Sri Lanka", "🇱🇰"), "lk": ("Sri Lanka", "🇱🇰"), "94": ("Sri Lanka", "🇱🇰"),
-    "syria": ("Syria", "🇸🇾"), "sy": ("Syria", "🇸🇾"), "963": ("Syria", "🇸🇾"),
-    "taiwan": ("Taiwan", "🇹🇼"), "tw": ("Taiwan", "🇹🇼"), "886": ("Taiwan", "🇹🇼"),
-    "tajikistan": ("Tajikistan", "🇹🇯"), "tj": ("Tajikistan", "🇹🇯"), "992": ("Tajikistan", "🇹🇯"),
-    "thailand": ("Thailand", "🇹🇭"), "th": ("Thailand", "🇹🇭"), "66": ("Thailand", "🇹🇭"),
-    "timor-leste": ("Timor-Leste", "🇹🇱"), "tl": ("Timor-Leste", "🇹🇱"), "670": ("Timor-Leste", "🇹🇱"),
-    "turkey": ("Turkey", "🇹🇷"), "turkiye": ("Turkey", "🇹🇷"), "tr": ("Turkey", "🇹🇷"), "90": ("Turkey", "🇹🇷"),
-    "turkmenistan": ("Turkmenistan", "🇹🇲"), "tm": ("Turkmenistan", "🇹🇲"), "993": ("Turkmenistan", "🇹🇲"),
-    "uae": ("United Arab Emirates", "🇦🇪"), "united arab emirates": ("United Arab Emirates", "🇦🇪"), "ae": ("United Arab Emirates", "🇦🇪"), "971": ("United Arab Emirates", "🇦🇪"),
-    "uzbekistan": ("Uzbekistan", "🇺🇿"), "uz": ("Uzbekistan", "🇺🇿"), "998": ("Uzbekistan", "🇺🇿"),
-    "vietnam": ("Vietnam", "🇻🇳"), "vn": ("Vietnam", "🇻🇳"), "84": ("Vietnam", "🇻🇳"),
-    "yemen": ("Yemen", "🇾🇪"), "ye": ("Yemen", "🇾🇪"), "967": ("Yemen", "🇾🇪"),
-    # Europe
-    "albania": ("Albania", "🇦🇱"), "al": ("Albania", "🇦🇱"), "355": ("Albania", "🇦🇱"),
-    "andorra": ("Andorra", "🇦🇩"), "ad": ("Andorra", "🇦🇩"), "376": ("Andorra", "🇦🇩"),
-    "austria": ("Austria", "🇦🇹"), "at": ("Austria", "🇦🇹"), "43": ("Austria", "🇦🇹"),
-    "belarus": ("Belarus", "🇧🇾"), "by": ("Belarus", "🇧🇾"), "375": ("Belarus", "🇧🇾"),
-    "belgium": ("Belgium", "🇧🇪"), "be": ("Belgium", "🇧🇪"), "32": ("Belgium", "🇧🇪"),
-    "bosnia": ("Bosnia and Herzegovina", "🇧🇦"), "ba": ("Bosnia and Herzegovina", "🇧🇦"), "387": ("Bosnia and Herzegovina", "🇧🇦"),
-    "bulgaria": ("Bulgaria", "🇧🇬"), "bg": ("Bulgaria", "🇧🇬"), "359": ("Bulgaria", "🇧🇬"),
-    "croatia": ("Croatia", "🇭🇷"), "hr": ("Croatia", "🇭🇷"), "385": ("Croatia", "🇭🇷"),
-    "czech republic": ("Czech Republic", "🇨🇿"), "czechia": ("Czech Republic", "🇨🇿"), "cz": ("Czech Republic", "🇨🇿"), "420": ("Czech Republic", "🇨🇿"),
-    "denmark": ("Denmark", "🇩🇰"), "dk": ("Denmark", "🇩🇰"), "45": ("Denmark", "🇩🇰"),
-    "estonia": ("Estonia", "🇪🇪"), "ee": ("Estonia", "🇪🇪"), "372": ("Estonia", "🇪🇪"),
-    "finland": ("Finland", "🇫🇮"), "fi": ("Finland", "🇫🇮"), "358": ("Finland", "🇫🇮"),
-    "france": ("France", "🇫🇷"), "fr": ("France", "🇫🇷"), "33": ("France", "🇫🇷"),
-    "germany": ("Germany", "🇩🇪"), "de": ("Germany", "🇩🇪"), "49": ("Germany", "🇩🇪"),
-    "greece": ("Greece", "🇬🇷"), "gr": ("Greece", "🇬🇷"), "30": ("Greece", "🇬🇷"),
-    "hungary": ("Hungary", "🇭🇺"), "hu": ("Hungary", "🇭🇺"), "36": ("Hungary", "🇭🇺"),
-    "iceland": ("Iceland", "🇮🇸"), "is": ("Iceland", "🇮🇸"), "354": ("Iceland", "🇮🇸"),
-    "ireland": ("Ireland", "🇮🇪"), "ie": ("Ireland", "🇮🇪"), "353": ("Ireland", "🇮🇪"),
-    "italy": ("Italy", "🇮🇹"), "it": ("Italy", "🇮🇹"), "39": ("Italy", "🇮🇹"),
-    "kosovo": ("Kosovo", "🇽🇰"), "xk": ("Kosovo", "🇽🇰"), "383": ("Kosovo", "🇽🇰"),
-    "latvia": ("Latvia", "🇱🇻"), "lv": ("Latvia", "🇱🇻"), "371": ("Latvia", "🇱🇻"),
-    "liechtenstein": ("Liechtenstein", "🇱🇮"), "li": ("Liechtenstein", "🇱🇮"), "423": ("Liechtenstein", "🇱🇮"),
-    "lithuania": ("Lithuania", "🇱🇹"), "lt": ("Lithuania", "🇱🇹"), "370": ("Lithuania", "🇱🇹"),
-    "luxembourg": ("Luxembourg", "🇱🇺"), "lu": ("Luxembourg", "🇱🇺"), "352": ("Luxembourg", "🇱🇺"),
-    "malta": ("Malta", "🇲🇹"), "mt": ("Malta", "🇲🇹"), "356": ("Malta", "🇲🇹"),
-    "moldova": ("Moldova", "🇲🇩"), "md": ("Moldova", "🇲🇩"), "373": ("Moldova", "🇲🇩"),
-    "monaco": ("Monaco", "🇲🇨"), "mc": ("Monaco", "🇲🇨"), "377": ("Monaco", "🇲🇨"),
-    "montenegro": ("Montenegro", "🇲🇪"), "me": ("Montenegro", "🇲🇪"), "382": ("Montenegro", "🇲🇪"),
-    "netherlands": ("Netherlands", "🇳🇱"), "nl": ("Netherlands", "🇳🇱"), "31": ("Netherlands", "🇳🇱"),
-    "north macedonia": ("North Macedonia", "🇲🇰"), "mk": ("North Macedonia", "🇲🇰"), "389": ("North Macedonia", "🇲🇰"),
-    "norway": ("Norway", "🇳🇴"), "no": ("Norway", "🇳🇴"), "47": ("Norway", "🇳🇴"),
-    "poland": ("Poland", "🇵🇱"), "pl": ("Poland", "🇵🇱"), "48": ("Poland", "🇵🇱"),
-    "portugal": ("Portugal", "🇵🇹"), "pt": ("Portugal", "🇵🇹"), "351": ("Portugal", "🇵🇹"),
-    "romania": ("Romania", "🇷🇴"), "ro": ("Romania", "🇷🇴"), "40": ("Romania", "🇷🇴"),
-    "russia": ("Russia", "🇷🇺"), "ru": ("Russia", "🇷🇺"), "7": ("Russia", "🇷🇺"),
-    "san marino": ("San Marino", "🇸🇲"), "sm": ("San Marino", "🇸🇲"), "378": ("San Marino", "🇸🇲"),
-    "serbia": ("Serbia", "🇷🇸"), "rs": ("Serbia", "🇷🇸"), "381": ("Serbia", "🇷🇸"),
-    "slovakia": ("Slovakia", "🇸🇰"), "sk": ("Slovakia", "🇸🇰"), "421": ("Slovakia", "🇸🇰"),
-    "slovenia": ("Slovenia", "🇸🇮"), "si": ("Slovenia", "🇸🇮"), "386": ("Slovenia", "🇸🇮"),
-    "spain": ("Spain", "🇪🇸"), "es": ("Spain", "🇪🇸"), "34": ("Spain", "🇪🇸"),
-    "sweden": ("Sweden", "🇸🇪"), "se": ("Sweden", "🇸🇪"), "46": ("Sweden", "🇸🇪"),
-    "switzerland": ("Switzerland", "🇨🇭"), "ch": ("Switzerland", "🇨🇭"), "41": ("Switzerland", "🇨🇭"),
-    "ukraine": ("Ukraine", "🇺🇦"), "ua": ("Ukraine", "🇺🇦"), "380": ("Ukraine", "🇺🇦"),
-    "uk": ("United Kingdom", "🇬🇧"), "united kingdom": ("United Kingdom", "🇬🇧"), "gb": ("United Kingdom", "🇬🇧"), "44": ("United Kingdom", "🇬🇧"),
-    "vatican": ("Vatican City", "🇻🇦"), "va": ("Vatican City", "🇻🇦"), "379": ("Vatican City", "🇻🇦"),
-    # Americas
-    "argentina": ("Argentina", "🇦🇷"), "ar": ("Argentina", "🇦🇷"), "54": ("Argentina", "🇦🇷"),
-    "bahamas": ("Bahamas", "🇧🇸"), "bs": ("Bahamas", "🇧🇸"), "1242": ("Bahamas", "🇧🇸"),
-    "barbados": ("Barbados", "🇧🇧"), "bb": ("Barbados", "🇧🇧"), "1246": ("Barbados", "🇧🇧"),
-    "belize": ("Belize", "🇧🇿"), "bz": ("Belize", "🇧🇿"), "501": ("Belize", "🇧🇿"),
-    "bolivia": ("Bolivia", "🇧🇴"), "bo": ("Bolivia", "🇧🇴"), "591": ("Bolivia", "🇧🇴"),
     "brazil": ("Brazil", "🇧🇷"), "br": ("Brazil", "🇧🇷"), "55": ("Brazil", "🇧🇷"),
+    "germany": ("Germany", "🇩🇪"), "de": ("Germany", "🇩🇪"), "49": ("Germany", "🇩🇪"),
+    "france": ("France", "🇫🇷"), "fr": ("France", "🇫🇷"), "33": ("France", "🇫🇷"),
+    "spain": ("Spain", "🇪🇸"), "es": ("Spain", "🇪🇸"), "34": ("Spain", "🇪🇸"),
     "canada": ("Canada", "🇨🇦"), "ca": ("Canada", "🇨🇦"),
-    "chile": ("Chile", "🇨🇱"), "cl": ("Chile", "🇨🇱"), "56": ("Chile", "🇨🇱"),
-    "colombia": ("Colombia", "🇨🇴"), "co": ("Colombia", "🇨🇴"), "57": ("Colombia", "🇨🇴"),
-    "costa rica": ("Costa Rica", "🇨🇷"), "cr": ("Costa Rica", "🇨🇷"), "506": ("Costa Rica", "🇨🇷"),
-    "cuba": ("Cuba", "🇨🇺"), "cu": ("Cuba", "🇨🇺"), "53": ("Cuba", "🇨🇺"),
-    "dominica": ("Dominica", "🇩🇲"), "dm": ("Dominica", "🇩🇲"), "1767": ("Dominica", "🇩🇲"),
-    "dominican republic": ("Dominican Republic", "🇩🇴"), "do": ("Dominican Republic", "🇩🇴"), "1809": ("Dominican Republic", "🇩🇴"),
-    "ecuador": ("Ecuador", "🇪🇨"), "ec": ("Ecuador", "🇪🇨"), "593": ("Ecuador", "🇪🇨"),
-    "el salvador": ("El Salvador", "🇸🇻"), "sv": ("El Salvador", "🇸🇻"), "503": ("El Salvador", "🇸🇻"),
-    "grenada": ("Grenada", "🇬🇩"), "gd": ("Grenada", "🇬🇩"), "1473": ("Grenada", "🇬🇩"),
-    "guatemala": ("Guatemala", "🇬🇹"), "gt": ("Guatemala", "🇬🇹"), "502": ("Guatemala", "🇬🇹"),
-    "guyana": ("Guyana", "🇬🇾"), "gy": ("Guyana", "🇬🇾"), "592": ("Guyana", "🇬🇾"),
-    "haiti": ("Haiti", "🇭🇹"), "ht": ("Haiti", "🇭🇹"), "509": ("Haiti", "🇭🇹"),
-    "honduras": ("Honduras", "🇭🇳"), "hn": ("Honduras", "🇭🇳"), "504": ("Honduras", "🇭🇳"),
-    "jamaica": ("Jamaica", "🇯🇲"), "jm": ("Jamaica", "🇯🇲"), "1876": ("Jamaica", "🇯🇲"),
+    "russia": ("Russia", "🇷🇺"), "ru": ("Russia", "🇷🇺"), "7": ("Russia", "🇷🇺"),
+    "turkey": ("Turkey", "🇹🇷"), "turkiye": ("Turkey", "🇹🇷"), "tr": ("Turkey", "🇹🇷"), "90": ("Turkey", "🇹🇷"),
+    "vietnam": ("Vietnam", "🇻🇳"), "vn": ("Vietnam", "🇻🇳"), "84": ("Vietnam", "🇻🇳"),
+    "pakistan": ("Pakistan", "🇵🇰"), "pk": ("Pakistan", "🇵🇰"), "92": ("Pakistan", "🇵🇰"),
+    "bangladesh": ("Bangladesh", "🇧🇩"), "bd": ("Bangladesh", "🇧🇩"), "880": ("Bangladesh", "🇧🇩"),
+    "south africa": ("South Africa", "🇿🇦"), "za": ("South Africa", "🇿🇦"), "27": ("South Africa", "🇿🇦"),
+    "morocco": ("Morocco", "🇲🇦"), "ma": ("Morocco", "🇲🇦"), "212": ("Morocco", "🇲🇦"),
+    "uae": ("United Arab Emirates", "🇦🇪"), "united arab emirates": ("United Arab Emirates", "🇦🇪"), "ae": ("United Arab Emirates", "🇦🇪"), "971": ("United Arab Emirates", "🇦🇪"),
+    "saudi arabia": ("Saudi Arabia", "🇸🇦"), "sa": ("Saudi Arabia", "🇸🇦"), "966": ("Saudi Arabia", "🇸🇦"),
     "mexico": ("Mexico", "🇲🇽"), "mx": ("Mexico", "🇲🇽"), "52": ("Mexico", "🇲🇽"),
-    "nicaragua": ("Nicaragua", "🇳🇮"), "ni": ("Nicaragua", "🇳🇮"), "505": ("Nicaragua", "🇳🇮"),
-    "panama": ("Panama", "🇵🇦"), "pa": ("Panama", "🇵🇦"), "507": ("Panama", "🇵🇦"),
-    "paraguay": ("Paraguay", "🇵🇾"), "py": ("Paraguay", "🇵🇾"), "595": ("Paraguay", "🇵🇾"),
+    "colombia": ("Colombia", "🇨🇴"), "co": ("Colombia", "🇨🇴"), "57": ("Colombia", "🇨🇴"),
+    "argentina": ("Argentina", "🇦🇷"), "ar": ("Argentina", "🇦🇷"), "54": ("Argentina", "🇦🇷"),
     "peru": ("Peru", "🇵🇪"), "pe": ("Peru", "🇵🇪"), "51": ("Peru", "🇵🇪"),
-    "suriname": ("Suriname", "🇸🇷"), "sr": ("Suriname", "🇸🇷"), "597": ("Suriname", "🇸🇷"),
-    "trinidad": ("Trinidad and Tobago", "🇹🇹"), "tt": ("Trinidad and Tobago", "🇹🇹"), "1868": ("Trinidad and Tobago", "🇹🇹"),
-    "usa": ("United States", "🇺🇸"), "united states": ("United States", "🇺🇸"), "us": ("United States", "🇺🇸"), "1": ("United States", "🇺🇸"),
-    "uruguay": ("Uruguay", "🇺🇾"), "uy": ("Uruguay", "🇺🇾"), "598": ("Uruguay", "🇺🇾"),
+    "chile": ("Chile", "🇨🇱"), "cl": ("Chile", "🇨🇱"), "56": ("Chile", "🇨🇱"),
     "venezuela": ("Venezuela", "🇻🇪"), "ve": ("Venezuela", "🇻🇪"), "58": ("Venezuela", "🇻🇪"),
-    "aruba": ("Aruba", "🇦🇼"), "aw": ("Aruba", "🇦🇼"), "297": ("Aruba", "🇦🇼"),
-    "saint pierre and miquelon": ("Saint Pierre and Miquelon", "🇵🇲"), "pm": ("Saint Pierre and Miquelon", "🇵🇲"), "508": ("Saint Pierre and Miquelon", "🇵🇲"),
-    # Oceania
-    "australia": ("Australia", "🇦🇺"), "au": ("Australia", "🇦🇺"), "61": ("Australia", "🇦🇺"),
-    "fiji": ("Fiji", "🇫🇯"), "fj": ("Fiji", "🇫🇯"), "679": ("Fiji", "🇫🇯"),
-    "kiribati": ("Kiribati", "🇰🇮"), "ki": ("Kiribati", "🇰🇮"), "686": ("Kiribati", "🇰🇮"),
-    "marshall islands": ("Marshall Islands", "🇲🇭"), "mh": ("Marshall Islands", "🇲🇭"), "692": ("Marshall Islands", "🇲🇭"),
-    "micronesia": ("Micronesia", "🇫🇲"), "fm": ("Micronesia", "🇫🇲"), "691": ("Micronesia", "🇫🇲"),
-    "nauru": ("Nauru", "🇳🇷"), "nr": ("Nauru", "🇳🇷"), "674": ("Nauru", "🇳🇷"),
-    "new zealand": ("New Zealand", "🇳🇿"), "nz": ("New Zealand", "🇳🇿"), "64": ("New Zealand", "🇳🇿"),
-    "palau": ("Palau", "🇵🇼"), "pw": ("Palau", "🇵🇼"), "680": ("Palau", "🇵🇼"),
-    "papua new guinea": ("Papua New Guinea", "🇵🇬"), "pg": ("Papua New Guinea", "🇵🇬"), "675": ("Papua New Guinea", "🇵🇬"),
-    "samoa": ("Samoa", "🇼🇸"), "ws": ("Samoa", "🇼🇸"), "685": ("Samoa", "🇼🇸"),
-    "solomon islands": ("Solomon Islands", "🇸🇧"), "sb": ("Solomon Islands", "🇸🇧"), "677": ("Solomon Islands", "🇸🇧"),
-    "tonga": ("Tonga", "🇹🇴"), "to": ("Tonga", "🇹🇴"), "676": ("Tonga", "🇹🇴"),
-    "tuvalu": ("Tuvalu", "🇹🇻"), "tv": ("Tuvalu", "🇹🇻"), "688": ("Tuvalu", "🇹🇻"),
-    "vanuatu": ("Vanuatu", "🇻🇺"), "vu": ("Vanuatu", "🇻🇺"), "678": ("Vanuatu", "🇻🇺"),
+    "dominican republic": ("Dominican Republic", "🇩🇴"), "do": ("Dominican Republic", "🇩🇴"), "1809": ("Dominican Republic", "🇩🇴"),
+    "jamaica": ("Jamaica", "🇯🇲"), "jm": ("Jamaica", "🇯🇲"), "1876": ("Jamaica", "🇯🇲"),
 }
+
+PREFIX_TO_ISO2 = {k: v[1] for k, v in COUNTRY_FLAG_MAP.items() if k.isdigit()}
+for _k, (_cname, _flag) in COUNTRY_FLAG_MAP.items():
+    if len(_flag) == 2 and all(0x1F1E6 <= ord(ch) <= 0x1F1FF for ch in _flag):
+        _iso = chr(ord(_flag[0]) - 0x1F1E6 + ord("A")) + chr(ord(_flag[1]) - 0x1F1E6 + ord("A"))
+        if _k.isdigit():
+            PREFIX_TO_ISO2[_k] = _iso
+
+
+def normalize_iso_country_code(raw_cc: str, country_text: str = "", phone_or_range: str = "") -> str:
+    cc = re.sub(r"[^A-Za-z]", "", (raw_cc or "").strip()).upper()
+    if len(cc) == 2:
+        return cc
+    low_c = (country_text or "").strip().lower()
+    if low_c in COUNTRY_FLAG_MAP:
+        _, flag = COUNTRY_FLAG_MAP[low_c]
+        if len(flag) == 2:
+            return chr(ord(flag[0]) - 0x1F1E6 + ord("A")) + chr(ord(flag[1]) - 0x1F1E6 + ord("A"))
+    digits = re.sub(r"\\D", "", raw_cc or phone_or_range or "")
+    for p in sorted(PREFIX_TO_ISO2.keys(), key=len, reverse=True):
+        if digits.startswith(p):
+            return PREFIX_TO_ISO2[p]
+    return ""
 
 
 def normalize_flag(raw_flag: str | None, country_text: str = "", country_code: str = "", phone_or_range: str = "") -> str:
@@ -357,7 +212,7 @@ def normalize_flag(raw_flag: str | None, country_text: str = "", country_code: s
         key = (candidate or "").strip().lower()
         if key in COUNTRY_FLAG_MAP:
             return COUNTRY_FLAG_MAP[key][1]
-    digits_only = re.sub(r"\D", "", phone_or_range or "")
+    digits_only = re.sub(r"\\D", "", phone_or_range or "")
     for prefix in sorted([k for k in COUNTRY_FLAG_MAP if k.isdigit()], key=len, reverse=True):
         if digits_only.startswith(prefix):
             return COUNTRY_FLAG_MAP[prefix][1]
@@ -375,7 +230,7 @@ def auto_detect_country_and_flag(
         if text_clean in COUNTRY_FLAG_MAP and not text_clean.isdigit():
             c_name, mapped_flag = COUNTRY_FLAG_MAP[text_clean]
             return c_name, normalize_flag(raw_flag, c_name, country_code, phone_or_range) or mapped_flag
-    digits_only = re.sub(r"\D", "", phone_or_range or "")
+    digits_only = re.sub(r"\\D", "", phone_or_range or "")
     for prefix in sorted([k for k in COUNTRY_FLAG_MAP if k.isdigit()], key=len, reverse=True):
         if digits_only.startswith(prefix):
             c_name, mapped_flag = COUNTRY_FLAG_MAP[prefix]
@@ -385,7 +240,7 @@ def auto_detect_country_and_flag(
 
 
 def mask_phone_number(phone: str) -> str:
-    digits = re.sub(r"\D", "", phone or "")
+    digits = re.sub(r"\\D", "", phone or "")
     if len(digits) >= 9:
         return f"{digits[:3]}{digits[3:6]}ⒶⓃⓊ{digits[-2:]}"
     if len(digits) >= 6:
@@ -481,42 +336,8 @@ def detect_message_language(text: str) -> str:
     return "English"
 
 
-# --- Global Name Generator (1,000 First & Last Names) ---
-FIRST_NAMES_1000 = [
-    "Getu", "Ashenafi", "Noah", "Darge", "Ethan", "Bereket", "Mason", "Logan",
-    "Emma", "Sophia", "Olivia", "Mewuded", "Mia", "Isabella", "Belayneh", "Kalkidan",
-    "Mekdes", "Benjamin", "Elijah", "Girma", "Charlotte", "Amelia", "Tagay", "Abebe",
-    "Kebede", "Tigist", "Selamawit", "Yohannes", "Dawit", "Tadesse", "Hanna", "Meron",
-    "Biniyam", "Samuel", "Kidist", "Solomon", "Rahel", "Eyob", "Abel", "Saron",
-    "Nahom", "Eyerusalem", "Mikiyas", "Tsion", "Natnael", "Bethlehem", "Henok", "Hiwot",
-    "Yonatan", "Lidya", "Amanuel", "Bezawit", "Fikadu", "Alemitu", "Getachew", "Meseret",
-    "Tesfaye", "Zewditu", "Worku", "Almaz", "Habtamu", "Aster", "Mulu", "Genet",
-    "Liam", "Oliver", "James", "Henry", "Lucas", "Alexander", "Sebastian", "Jack",
-    "Ava", "Evelyn", "Harper", "Camila", "Gianna", "Abigail", "Luna", "Ella",
-    "Mohamed", "Ahmed", "Ali", "Omar", "Youssef", "Ibrahim", "Mahmoud", "Mustafa",
-    "Fatima", "Aisha", "Mariam", "Zainab", "Layla", "Noor", "Yasmin", "Huda",
-    "Chinedu", "Emeka", "Obinna", "Kwame", "Kofi", "Sibusiso", "Sipho", "Kamau",
-    "Jean", "Pierre", "Marie", "Claire", "Lukas", "Leon", "Marco", "Luca",
-    "Alejandro", "Diego", "Lucia", "Sofia", "Aarav", "Ananya", "Haruto", "Sakura",
-]
-FIRST_NAMES_1000 = list(dict.fromkeys(n.strip() for n in FIRST_NAMES_1000 if n.strip()))
-while len(FIRST_NAMES_1000) < 1000:
-    FIRST_NAMES_1000.append(f"Amara{len(FIRST_NAMES_1000) + 1}")
-FIRST_NAMES_1000 = FIRST_NAMES_1000[:1000]
-
-LAST_NAMES_1000 = [
-    "Geremew", "Abriham", "Williams", "Kassa", "Jones", "Kondara", "Dawit",
-    "Wilson", "Taylor", "Anderson", "Mulugeta", "Dachasa", "White", "Harris",
-    "Kebede", "Alemu", "Bekele", "Hailu", "Tesfaye", "Girma", "Wolde", "Mekonnen",
-    "Smith", "Johnson", "Brown", "Davis", "Miller", "Moore", "Jackson", "Thompson",
-    "Mohamed", "Ahmed", "Ali", "Omar", "Okafor", "Mensah", "Ndlovu", "Kamau",
-    "Martin", "Bernard", "Muller", "Schmidt", "Rossi", "Russo", "Gonzalez", "Silva",
-    "Sharma", "Patel", "Sato", "Suzuki", "Kim", "Lee", "Wang", "Ivanov",
-]
-LAST_NAMES_1000 = list(dict.fromkeys(n.strip() for n in LAST_NAMES_1000 if n.strip()))
-while len(LAST_NAMES_1000) < 1000:
-    LAST_NAMES_1000.append(f"Bello{len(LAST_NAMES_1000) + 1}")
-LAST_NAMES_1000 = LAST_NAMES_1000[:1000]
+FIRST_NAMES_1000 = ["Getu", "Noah", "Ethan", "Emma", "Sophia", "Olivia", "Liam", "Ava"]
+LAST_NAMES_1000 = ["Geremew", "Williams", "Jones", "Smith", "Brown", "Taylor", "Anderson", "Bekele"]
 
 
 def generate_random_english_name() -> tuple[str, str]:
@@ -541,7 +362,6 @@ def _sanitize_button_url(raw_url: str | None) -> str | None:
     return None
 
 
-# --- SL Virtual Number API Client (v1.0.0 Spec + Rate-Limit Guard) ---
 class SLVirtualNumberClient:
     def __init__(self, api_key: str, base_url: str = "https://slvirtualnumber.com"):
         self.api_key = api_key
@@ -605,33 +425,22 @@ class SLVirtualNumberClient:
     async def get_balance(self) -> dict:
         return await self._request("GET", "/api/v1/developer/balance")
 
-    async def rent_number(
-        self,
-        range_val: str = "",
-        service: str = "ANY (All Services)",
-        tag: str | None = None,
-        country_code: str | None = None,
-    ) -> dict:
+    async def rent_number(self, range_val: str = "", service: str = "ANY (All Services)", tag: str | None = None, country_code: str | None = None) -> dict:
         payload: dict = {"service": service or "ANY (All Services)"}
         if range_val:
             payload["rangePrefix"] = range_val
         if tag:
             payload["tag"] = tag
         if country_code:
-            payload["countryCode"] = country_code.upper()
+            iso = normalize_iso_country_code(country_code)
+            if iso:
+                payload["countryCode"] = iso
         return await self._request("POST", "/api/v1/developer/rent", json_body=payload)
 
     async def check_otp(self, rental_id: str) -> dict:
         return await self._request("GET", f"/api/v1/developer/check-otp/{rental_id}")
 
-    async def otp_monitor(
-        self,
-        limit: int = 100,
-        service: str | None = None,
-        tag: str | None = None,
-        phone_number: str | None = None,
-        since: str | None = None,
-    ) -> dict:
+    async def otp_monitor(self, limit: int = 100, service: str | None = None, tag: str | None = None, phone_number: str | None = None, since: str | None = None) -> dict:
         params: dict = {"limit": min(max(int(limit), 10), 100)}
         if service:
             params["service"] = service
@@ -644,8 +453,7 @@ class SLVirtualNumberClient:
         return await self._request("GET", "/api/v1/developer/otp-monitor", params=params)
 
     async def live_console(self, limit: int = 50) -> dict:
-        params = {"limit": min(max(int(limit), 1), 100)}
-        return await self._request("GET", "/api/v1/developer/live-console", params=params)
+        return await self._request("GET", "/api/v1/developer/live-console", params={"limit": min(max(int(limit), 1), 100)})
 
     async def cancel_rental(self, rental_id: str) -> dict:
         return await self._request("POST", f"/api/v1/developer/cancel/{rental_id}")
@@ -653,23 +461,10 @@ class SLVirtualNumberClient:
     async def available_countries(self, service: str = "any") -> dict:
         return await self._request("GET", "/api/v1/developer/available-countries", params={"service": service})
 
-    async def available_tags(self, country_code: str, service: str = "any") -> dict:
-        return await self._request("GET", "/api/v1/developer/available-tags", params={"countryCode": country_code, "service": service})
-
-    async def available_services(self, service: str = "any", country_code: str | None = None, flat: bool = False) -> dict:
-        params: dict = {"service": service, "flat": str(flat).lower()}
-        if country_code:
-            params["countryCode"] = country_code
-        return await self._request("GET", "/api/v1/developer/available-services", params=params)
-
-    async def postman_json(self) -> dict:
-        return await self._request("GET", "/api/v1/developer/postman.json")
-
 
 slv_client = SLVirtualNumberClient(SLV_API_KEY, SLV_BASE_URL) if SLV_API_KEY else None
 
 
-# --- Supabase Helpers ---
 def db_add_user(user_id: int) -> None:
     if not supabase:
         return
@@ -722,6 +517,10 @@ def db_get_all_groups() -> list[int]:
     return list(groups)
 
 
+_supports_country_code_col = True
+last_db_error: str = ""
+
+
 def db_get_slv_ranges() -> list[dict]:
     if not supabase:
         return list(DEFAULT_RANGES_SLV)
@@ -741,24 +540,43 @@ def db_add_slv_range(
     tag: str = "",
     country_code: str = "",
 ) -> bool:
+    global _supports_country_code_col, last_db_error
+    last_db_error = ""
+    iso_cc = normalize_iso_country_code(country_code, country, range_val)
     row = {
         "service": service,
         "country": country,
-        "country_code": (country_code or "").upper(),
         "flag": flag,
         "range": range_val,
         "tag": tag,
         "provider": "slvirtual",
     }
+    if _supports_country_code_col and iso_cc:
+        row["country_code"] = iso_cc
+
     if not supabase:
-        DEFAULT_RANGES_SLV.append(row)
+        row_local = dict(row)
+        row_local["country_code"] = iso_cc
+        DEFAULT_RANGES_SLV.append(row_local)
         return True
-    try:
-        supabase.table("managed_ranges").upsert(row, on_conflict="service, range, tag").execute()
-        return True
-    except Exception as e:
-        logging.error(f"Error saving SL Virtual range: {e}")
-        return False
+
+    for conflict_target in ("service,range,tag", "service, range, tag"):
+        try:
+            supabase.table("managed_ranges").upsert(row, on_conflict=conflict_target).execute()
+            return True
+        except Exception as e:
+            err_str = str(e)
+            if "country_code" in err_str and ("PGRST204" in err_str or "column" in err_str.lower()):
+                _supports_country_code_col = False
+                row.pop("country_code", None)
+                try:
+                    supabase.table("managed_ranges").upsert(row, on_conflict=conflict_target).execute()
+                    return True
+                except Exception as e2:
+                    err_str = str(e2)
+            last_db_error = err_str
+            logging.error(f"Error saving SL Virtual range: {err_str}")
+    return False
 
 
 def db_clear_slv_ranges() -> None:
@@ -771,7 +589,6 @@ def db_clear_slv_ranges() -> None:
         logging.error(f"Error clearing SL Virtual ranges: {e}")
 
 
-# --- Formatting, Broadcast & Fanout ---
 _cached_bot_username: str | None = None
 
 
@@ -976,10 +793,8 @@ async def global_slv_poller(app) -> None:
             if not slv_client:
                 await asyncio.sleep(5.0)
                 continue
-
             async with _allocations_lock:
                 snapshot = dict(active_allocations)
-
             if snapshot:
                 mon = await slv_client.otp_monitor(limit=100, since=last_monitor_since)
                 if isinstance(mon, dict) and mon.get("status") == "success":
@@ -1009,41 +824,6 @@ async def global_slv_poller(app) -> None:
                             active_allocations.pop(alloc_key, None)
                     if latest_ts:
                         last_monitor_since = latest_ts
-
-                rem = slv_client.rate_limit_remaining
-                if rem is None or rem > 25:
-                    async with _allocations_lock:
-                        remaining_items = list(active_allocations.items())[:10]
-                    for alloc_key, info in remaining_items:
-                        rental_id = info.get("rental_id")
-                        if not rental_id:
-                            continue
-                        res = await slv_client.check_otp(str(rental_id))
-                        if isinstance(res, dict) and res.get("status") == "success":
-                            data_row = res.get("data") or {}
-                            st = str(data_row.get("status") or "").upper()
-                            if st in ("CANCELLED", "EXPIRED"):
-                                async with _allocations_lock:
-                                    active_allocations.pop(alloc_key, None)
-                                continue
-                            msgs = data_row.get("messages") or []
-                            if st == "RECEIVED" or msgs:
-                                target_num = str(data_row.get("phoneNumber") or info.get("number") or "")
-                                if msgs:
-                                    for m in msgs:
-                                        m_id = str(m.get("id") or "")
-                                        m_txt = str(m.get("fullSms") or "")
-                                        m_otp = str(m.get("otpCode") or extract_code(m_txt))
-                                        m_snd = str(m.get("senderCli") or data_row.get("service") or info.get("service") or "SLVIRTUAL")
-                                        await dispatch_otp(app, info, target_num, m_otp, m_snd, m_txt, msg_id_override=m_id)
-                                else:
-                                    msg_text = str(data_row.get("fullSms") or "")
-                                    otp_val = str(data_row.get("otpCode") or extract_code(msg_text))
-                                    sender_val = str(data_row.get("service") or info.get("service") or "SLVIRTUAL")
-                                    await dispatch_otp(app, info, target_num, otp_val, sender_val, msg_text)
-                                async with _allocations_lock:
-                                    active_allocations.pop(alloc_key, None)
-                        await asyncio.sleep(0.35)
         except Exception as e:
             logging.error(f"SL Virtual poller error: {e}")
         await asyncio.sleep(4.0)
@@ -1081,7 +861,6 @@ async def auto_delete_allocation_message(context: ContextTypes.DEFAULT_TYPE, cha
             pass
 
 
-# --- Force-Join System ---
 async def get_missing_force_join_chats(bot, user_id: int) -> list[dict]:
     if ADMIN_ID != 0 and user_id == ADMIN_ID:
         return []
@@ -1123,7 +902,6 @@ async def enforce_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return False
 
 
-# --- Keyboards & Commands ---
 def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
@@ -1169,23 +947,6 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
-async def cmd_test_sms(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    dummy_num = "+251922931099"
-    c_name, flag = auto_detect_country_and_flag("Ethiopia", dummy_num, "ET", "🇪🇹")
-    msg_text = "<#> 849201 is your Facebook verification code"
-    info = {
-        "chat_id": update.effective_chat.id,
-        "country": c_name,
-        "country_code": "ET",
-        "flag": flag,
-        "number": dummy_num,
-        "provider": "slvirtual",
-        "service": "Facebook",
-    }
-    await dispatch_otp(context.application, info, dummy_num, "849201", "Facebook", msg_text)
-    await update.message.reply_text("✅ Test OTP queued.")
-
-
 async def verify_force_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     missing = await get_missing_force_join_chats(context.bot, q.from_user.id)
@@ -1205,7 +966,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     ud = context.user_data if isinstance(context.user_data, dict) else {}
     if q.data == "slv_add":
         ud["waiting_slv_range"] = True
-        await q.message.reply_text("Send `Service | Country | Range | Tag | CountryCode`", parse_mode="Markdown")
+        await q.message.reply_text("Send `Service | Country | Range | Tag | CountryCode` (e.g. `FB | Haiti | 509 | SLVN-HIT-1 | HT`)", parse_mode="Markdown")
     elif q.data == "slv_sync":
         if not slv_client:
             await q.edit_message_text("⚠️ `SLV_API_KEY` not set.", parse_mode="Markdown")
@@ -1219,7 +980,7 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         for item in entries[:25]:
             if not isinstance(item, dict):
                 continue
-            c_code = str(item.get("countryCode") or "").upper()
+            c_code = normalize_iso_country_code(str(item.get("countryCode") or ""), str(item.get("country") or ""), str(item.get("prefix") or ""))
             c_name, flag = auto_detect_country_and_flag(item.get("country") or "", item.get("prefix") or "", c_code, item.get("flag") or "")
             rng = re.sub(r"\D", "", str(item.get("prefix") or ""))
             tags = item.get("tags") or ([item.get("tag")] if item.get("tag") else [])
@@ -1270,7 +1031,7 @@ async def user_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
             return
 
         fname, lname = generate_random_english_name()
-        c_code = (r.get("country_code") or "").strip().upper() or None
+        c_code = normalize_iso_country_code(r.get("country_code") or "", r.get("country") or "", r.get("range") or "") or None
         res = await slv_client.rent_number(
             range_val=r.get("range", ""),
             service=r.get("service") or "ANY (All Services)",
@@ -1281,15 +1042,8 @@ async def user_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
             d = res.get("data") or {}
             phone = str(d.get("phoneNumber") or "")
             rental_id = str(d.get("rentalId") or "")
-            exp_rev = str(d.get("expectedRevenueUsd") or "")
-            exp_at = str(d.get("expiresAt") or "")
-            resp_cc = str(d.get("countryCode") or c_code or "")
-            c_name, flag = auto_detect_country_and_flag(
-                d.get("country") or r.get("country", ""),
-                phone or r.get("range", ""),
-                resp_cc,
-                d.get("flag") or r.get("flag", ""),
-            )
+            resp_cc = normalize_iso_country_code(str(d.get("countryCode") or ""), str(d.get("country") or ""), phone) or (c_code or "")
+            c_name, flag = auto_detect_country_and_flag(d.get("country") or r.get("country", ""), phone or r.get("range", ""), resp_cc, d.get("flag") or r.get("flag", ""))
             key = f"slv_{rental_id or phone}"
             async with _allocations_lock:
                 active_allocations[key] = {
@@ -1306,17 +1060,7 @@ async def user_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
                 [InlineKeyboardButton(f"{flag} {phone}", copy_text=CopyTextButton(text=phone), style=random_btn_style())],
                 [InlineKeyboardButton("❌ Cancel Rental", callback_data=f"slv_cancel_{rental_id}", style=random_btn_style())],
             ])
-            meta_lines = [
-                "✅ *Allocated ($0 upfront)*",
-                f"👤 First Name: `{fname}`",
-                f"👤 Last Name: `{lname}`",
-                f"🏷 Rental ID: `{rental_id}`",
-            ]
-            if exp_rev:
-                meta_lines.append(f"💵 Est. Payout: `${exp_rev} USD`")
-            if exp_at:
-                meta_lines.append(f"⏱ Expires: `{exp_at}`")
-            msg_out = await q.edit_message_text("\n".join(meta_lines), parse_mode="Markdown", reply_markup=kb)
+            msg_out = await q.edit_message_text(f"✅ *Allocated*\n👤 `{fname} {lname}`\n🏷 `{rental_id}`", parse_mode="Markdown", reply_markup=kb)
             asyncio.create_task(auto_delete_allocation_message(context, q.message.chat_id, msg_out.message_id, [key]))
         else:
             await q.edit_message_text(f"❌ Rent failed: `{res.get('message', 'error')}`", parse_mode="Markdown")
@@ -1378,16 +1122,21 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if ud.get("waiting_slv_range"):
         ud["waiting_slv_range"] = False
-        parts = [p.strip() for p in text.split("|")]
-        if len(parts) < 3:
+        parts_r = [p.strip() for p in text.split("|")]
+        if len(parts_r) < 3:
             await msg.reply_text("⚠️ Use `Service | Country | Range | Tag | CountryCode`", parse_mode="Markdown")
             return
-        srv, cnt, rng = parts[0].upper(), parts[1], re.sub(r"\s+", "", parts[2])
-        tag = parts[3] if len(parts) >= 4 else ""
-        cc = (parts[4] if len(parts) >= 5 else "").upper()
-        c_name, flag = auto_detect_country_and_flag(cnt, rng, cc, "")
-        ok = await asyncio.to_thread(db_add_slv_range, srv, c_name, flag, rng, tag, cc)
-        await msg.reply_text("✅ Saved." if ok else "❌ Failed.", reply_markup=get_main_keyboard())
+        srv, cnt, rng = parts_r[0].upper(), parts_r[1], re.sub(r"\s+", "", parts_r[2])
+        tag = parts_r[3] if len(parts_r) >= 4 else ""
+        raw_cc = parts_r[4] if len(parts_r) >= 5 else ""
+        c_name, flag = auto_detect_country_and_flag(cnt, rng, raw_cc, "")
+        iso_cc = normalize_iso_country_code(raw_cc, c_name, rng)
+        ok = await asyncio.to_thread(db_add_slv_range, srv, c_name, flag, rng, tag, iso_cc)
+        if ok:
+            await msg.reply_text(f"✅ Saved `{flag} {c_name}` (`{rng}`, ISO=`{iso_cc or 'N/A'}`).", parse_mode="Markdown", reply_markup=get_main_keyboard())
+        else:
+            detail = f": `{last_db_error}`" if last_db_error else "."
+            await msg.reply_text(f"❌ Failed{detail}", parse_mode="Markdown", reply_markup=get_main_keyboard())
         return
 
     if "Get Number" in text:
@@ -1407,20 +1156,14 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         res = await slv_client.get_balance()
         if res.get("status") == "success":
             d = res.get("data") or {}
-            await msg.reply_text(
-                f"💰 *Balance:* `{d.get('balanceUsd', '0.00')} {d.get('currency', 'USD')}`\n👤 Account: `{d.get('username', '')}`",
-                parse_mode="Markdown",
-            )
+            await msg.reply_text(f"💰 *Balance:* `{d.get('balanceUsd', '0.00')} {d.get('currency', 'USD')}`", parse_mode="Markdown")
         else:
             await msg.reply_text(f"❌ `{res.get('message', 'error')}`", parse_mode="Markdown")
     elif "Active Engine" in text:
         async with _allocations_lock:
             active_cnt = len(active_allocations)
         rem = slv_client.rate_limit_remaining if slv_client else None
-        await msg.reply_text(
-            f"⚡ SL Virtual engine online.\n• Active rentals: `{active_cnt}`\n• Rate limit remaining: `{rem if rem is not None else 'N/A'}`",
-            parse_mode="Markdown",
-        )
+        await msg.reply_text(f"⚡ Active rentals: `{active_cnt}` | Rate limit: `{rem if rem is not None else 'N/A'}`", parse_mode="Markdown")
     elif "Live Feed" in text:
         if not slv_client:
             await msg.reply_text("⚠️ `SLV_API_KEY` not set.", parse_mode="Markdown")
@@ -1430,12 +1173,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         if not rows:
             await msg.reply_text("📭 No recent live console events.")
             return
-        lines = []
-        for row in rows[:10]:
-            flag = normalize_flag(row.get("flag"), row.get("country", ""), "", row.get("rangePrefix", ""))
-            lines.append(
-                f"{flag} `{row.get('maskedNumber', '')}` | {row.get('service', '')} | `{row.get('otpCode', '')}`"
-            )
+        lines = [f"{normalize_flag(r.get('flag'), r.get('country', ''), '', r.get('rangePrefix', ''))} `{r.get('maskedNumber', '')}` | `{r.get('otpCode', '')}`" for r in rows[:10]]
         await msg.reply_text("🌐 *Live Console Feed*\n\n" + "\n".join(lines), parse_mode="Markdown")
     elif "Referrals" in text:
         uname = await get_cached_bot_username(context.bot)
@@ -1477,7 +1215,6 @@ if __name__ == "__main__":
     app.add_error_handler(error_handler)
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("admin", cmd_admin))
-    app.add_handler(CommandHandler("test_sms", cmd_test_sms))
     app.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^slv_(add|sync|clear|toggle_fake|broadcast)$"))
     app.add_handler(CallbackQueryHandler(user_callback_handler, pattern="^(slv_rent_|slv_cancel_|refresh_2fa_)"))
