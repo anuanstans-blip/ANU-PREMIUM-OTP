@@ -3032,6 +3032,16 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             country_hint = matched.get("country", "")
 
         if is_change:
+            if slv_client:
+                stale_keys = [
+                    k for k, v in list(active_allocations.items())
+                    if v.get("chat_id") == chat_id and v.get("provider") == "slvirtual" and v.get("rental_id")
+                ]
+                for k in stale_keys:
+                    info = active_allocations.pop(k, None) or {}
+                    rid = info.get("rental_id")
+                    if rid:
+                        asyncio.create_task(slv_client.cancel_rental(str(rid)))
             try:
                 await query.message.delete()
             except Exception:
@@ -3106,8 +3116,15 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
                     "first_name": fname,
                     "tag": d.get("tag") or matched.get("tag") or "SLVIRTUAL",
                 }
+                change_cb = f"change_{clean_data}" if clean_data.startswith("map_") else f"change_basha_{selected_range}"
+                action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
+                safe_ch_url = _sanitize_button_url(CHANNEL_URL)
+                if safe_ch_url:
+                    action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
+
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{flag_icon} {phone}", copy_text=CopyTextButton(text=phone), style=random_btn_style())],
+                    action_row,
                     [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
                 ])
                 allocated_msg = await loading_slv.edit_text(
