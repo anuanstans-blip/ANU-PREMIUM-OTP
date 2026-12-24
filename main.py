@@ -902,6 +902,12 @@ async def enforce_force_join(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return False
 
 
+
+def _slv_back_keyboard(callback_data: str = "slv_back_main", extra_rows=None) -> InlineKeyboardMarkup:
+    rows = list(extra_rows or [])
+    rows.append([InlineKeyboardButton("🔙 Back", callback_data=callback_data, style=random_btn_style())])
+    return InlineKeyboardMarkup(rows)
+
 def get_main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [
@@ -1000,6 +1006,28 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         await q.message.reply_text("📢 Send broadcast message:")
 
 
+async def slv_back_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await enforce_force_join(update, context):
+        return
+    q = update.callback_query
+    await q.answer()
+    ud = context.user_data if isinstance(context.user_data, dict) else {}
+    ud["waiting_slv_range"] = False
+    ud["waiting_broadcast"] = False
+    ud["waiting_2fa"] = False
+    name = q.from_user.first_name or "User"
+    try:
+        await q.message.delete()
+    except Exception:
+        pass
+    await context.bot.send_message(
+        chat_id=q.message.chat_id,
+        text=f"👋 *SL VIRTUAL OTP BOT*\n\nWelcome, *{name}*! 👋\n\nSupport: {SUPPORT_USERNAME}",
+        parse_mode="Markdown",
+        reply_markup=get_main_keyboard(),
+    )
+
+
 async def user_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await enforce_force_join(update, context):
         return
@@ -1012,10 +1040,10 @@ async def user_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             code = pyotp.TOTP(secret).now()
             rem = 30 - (int(time.time()) % 30)
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())], [InlineKeyboardButton("🔙 Back", callback_data="slv_back_main", style=random_btn_style())]])
             await q.edit_message_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{rem}s", parse_mode="Markdown", reply_markup=kb)
         except Exception:
-            await q.edit_message_text("❌ Invalid 2FA secret key!")
+            await q.edit_message_text("❌ Invalid 2FA secret key!", reply_markup=_slv_back_keyboard("slv_back_main"))
         return
 
     if data.startswith("slv_rent_idx_") or data.startswith("slv_rent_range_"):
@@ -1114,7 +1142,7 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
         try:
             code = pyotp.TOTP(secret).now()
             rem = 30 - (int(time.time()) % 30)
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())]])
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh Code", callback_data=f"refresh_2fa_{secret}", style=random_btn_style())], [InlineKeyboardButton("🔙 Back", callback_data="slv_back_main", style=random_btn_style())]])
             await msg.reply_text(f"🔐 *Generated 2FA Code*\n\n🔑 Code: `{code}`\n⏳ Valid for ~{rem}s", parse_mode="Markdown", reply_markup=kb)
         except Exception:
             await msg.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
@@ -1217,6 +1245,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("admin", cmd_admin))
     app.add_handler(CallbackQueryHandler(verify_force_join_callback, pattern="^verify_force_join$"))
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern="^slv_(add|sync|clear|toggle_fake|broadcast)$"))
+    app.add_handler(CallbackQueryHandler(slv_back_callback_handler, pattern="^slv_back_main$"))
     app.add_handler(CallbackQueryHandler(user_callback_handler, pattern="^(slv_rent_|slv_cancel_|refresh_2fa_)"))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.ALL, handle_group_tracking))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_messages))
