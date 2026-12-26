@@ -51,6 +51,11 @@ CORE_TOKEN = os.getenv("CORE_TOKEN", os.getenv("CORE_API_KEY", "nawab_c55ea73fb4
 CORE_BASE_URL = os.getenv("CORE_BASE_URL", "http://77.216.254.2").strip(" '\"")
 CORE_POLL_INTERVAL_SECONDS = float(os.getenv("CORE_POLL_INTERVAL_SECONDS", "2.0").strip(" '\"") or "2.0")
 
+SLV_API_KEY = os.getenv("SLV_API_KEY", "").strip(" '\"")
+SLV_BASE_URL = os.getenv("SLV_BASE_URL", "https://slvirtualnumber.com").strip(" '\"")
+SLV_POLL_INTERVAL_SECONDS = float(os.getenv("SLV_POLL_INTERVAL_SECONDS", "4.0").strip(" '\"") or "4.0")
+
+
 SUPPORT_USERNAME = os.getenv("SUPPORT_USERNAME", "@anstans").strip(" '\"")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip(" '\"")
@@ -1995,6 +2000,245 @@ async def handle_basha_upload_flow(update: Update, context: ContextTypes.DEFAULT
 
 # --- Range Builder & Cache ---
 
+# --- SL VIRTUAL PROVIDER (3rd Provider) ---
+
+DEFAULT_RANGES_SLV: list[dict] = [
+    {
+        "service": "WhatsApp",
+        "country": "Italy",
+        "flag": "🇮🇹",
+        "range": "39324",
+        "tag": "SLVN-ITA-1",
+        "provider": "slvirtual",
+    }
+]
+
+_slv_last_db_error: str = ""
+_slv_seen_ids: set[str] = set()
+
+
+def _normalize_slv_iso(raw_cc: str, country_text: str = "", phone_or_range: str = "") -> str:
+    cc = re.sub(r"[^A-Za-z]", "", (raw_cc or "").strip()).upper()
+    if len(cc) == 2:
+        return cc
+    low_c = (country_text or "").strip().lower()
+    if low_c in COUNTRY_FLAG_MAP:
+        _, flag = COUNTRY_FLAG_MAP[low_c]
+        if len(flag) == 2:
+            return chr(ord(flag[0]) - 0x1F1E6 + ord("A")) + chr(ord(flag[1]) - 0x1F1E6 + ord("A"))
+    return ""
+
+
+def db_get_slv_ranges() -> list[dict]:
+    if not supabase:
+        return list(DEFAULT_RANGES_SLV)
+    try:
+        res = supabase.table("managed_ranges").select("*").eq("provider", "slvirtual").execute()
+        return res.data if res.data else []
+    except Exception as e:
+        logging.error(f"[slv supabase] fetch failed: {e}")
+        return []
+
+
+def db_add_slv_range(service: str, country: str, flag: str, range_val: str, tag: str = "", country_code: str = "") -> bool:
+    global _slv_last_db_error
+    _slv_last_db_error = ""
+    iso_cc = _normalize_slv_iso(country_code, country, range_val)
+    row = {
+        "service": service,
+        "country": country,
+        "flag": flag,
+        "range": range_val,
+        "tag": tag,
+        "provider": "slvirtual",
+    }
+    if iso_cc:
+        row["country_code"] = iso_cc
+    if not supabase:
+        DEFAULT_RANGES_SLV.append(row)
+        return True
+    try:
+        supabase.table("managed_ranges").upsert(row, on_conflict="service,range,tag").execute()
+        return True
+    except Exception as e:
+        err_s = str(e)
+        if "country_code" in err_s:
+            row.pop("country_code", None)
+            try:
+                supabase.table("managed_ranges").upsert(row, on_conflict="service,range,tag").execute()
+                return True
+            except Exception as e2:
+                err_s = str(e2)
+        _slv_last_db_error = err_s
+        logging.error(f"[slv supabase] upsert failed: {err_s}")
+        return False
+
+
+def db_clear_slv_ranges() -> None:
+    if not supabase:
+        DEFAULT_RANGES_SLV[:] = []
+        return
+    try:
+        supabase.table("managed_ranges").delete().eq("provider", "slvirtual").execute()
+    except Exception as e:
+        logging.error(f"[slv supabase] clear failed: {e}")
+
+
+class SLVirtualNumberClient:
+    def __init__(self, api_key: str, base_url: str = "https://slvirtualnumber.com"):
+        self.api_key = api_key
+        self.base_url = (base_url or "https://slvirtualnumber.com").rstrip("/")
+        self.headers = {
+            "X-API-KEY": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(12.0, connect=8.0),
+            limits=httpx.Limits(max_keepalive_connections=40, max_connections=150),
+        )
+        self.rate_limit_remaining: int | None = None
+        self.rate_limit_reset: float | None = None
+        self.rate_limit_until: float = 0.0
+
+    def _update_rate_limits(self, resp: httpx.Response) -> None:
+        rem = resp.headers.get("X-RateLimit-Remaining")
+        if rem is not None and rem.isdigit():
+            self.rate_limit_remaining = int(rem)
+        reset = resp.headers.get("X-RateLimit-Reset")
+        if reset:
+            try:
+                val = float(reset)
+                self.rate_limit_reset = val if val > 1e9 else (time.time() + val)
+            except ValueError:
+                pass
+        if resp.status_code == 429:
+            retry_after = resp.headers.get("Retry-After")
+            wait_sec = 10.0
+            if retry_after:
+                try:
+                    wait_sec = max(1.0, float(retry_after))
+                except ValueError:
+                    pass
+            elif self.rate_limit_reset:
+                wait_sec = max(1.0, self.rate_limit_reset - time.time())
+            self.rate_limit_until = max(self.rate_limit_until, time.monotonic() + wait_sec)
+
+    async def _request(self, method: str, path: str, *, params: dict | None = None, json_body: dict | None = None) -> dict:
+        now = time.monotonic()
+        if now < self.rate_limit_until:
+            return {"status": "error", "code": 429, "message": f"Rate limited ({self.rate_limit_until - now:.1f}s remaining)"}
+        url = f"{self.base_url}{path}"
+        try:
+            resp = await self.client.request(method, url, headers=self.headers, params=params, json=json_body)
+            self._update_rate_limits(resp)
+            if resp.status_code == 200:
+                return resp.json()
+            try:
+                payload = resp.json()
+                msg = payload.get("message") if isinstance(payload, dict) else f"HTTP {resp.status_code}"
+            except Exception:
+                msg = f"HTTP {resp.status_code}"
+            return {"status": "error", "code": resp.status_code, "message": msg}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    async def get_balance(self) -> dict:
+        return await self._request("GET", "/api/v1/developer/balance")
+
+    async def rent_number(self, range_val: str = "", service: str = "ANY (All Services)", tag: str | None = None, country_code: str | None = None) -> dict:
+        payload: dict = {"service": service or "ANY (All Services)"}
+        if range_val:
+            payload["rangePrefix"] = range_val
+        if tag:
+            payload["tag"] = tag
+        if country_code:
+            iso = _normalize_slv_iso(country_code, "", range_val)
+            if iso:
+                payload["countryCode"] = iso
+        return await self._request("POST", "/api/v1/developer/rent", json_body=payload)
+
+    async def check_otp(self, rental_id: str) -> dict:
+        return await self._request("GET", f"/api/v1/developer/check-otp/{rental_id}")
+
+    async def otp_monitor(self, limit: int = 100, service: str | None = None, tag: str | None = None, phone_number: str | None = None, since: str | None = None) -> dict:
+        params: dict = {"limit": min(max(int(limit), 10), 100)}
+        if service:
+            params["service"] = service
+        if tag:
+            params["tag"] = tag
+        if phone_number:
+            params["phoneNumber"] = phone_number
+        if since:
+            params["since"] = since
+        return await self._request("GET", "/api/v1/developer/otp-monitor", params=params)
+
+    async def live_console(self, limit: int = 50) -> dict:
+        return await self._request("GET", "/api/v1/developer/live-console", params={"limit": min(max(int(limit), 1), 100)})
+
+    async def cancel_rental(self, rental_id: str) -> dict:
+        return await self._request("POST", f"/api/v1/developer/cancel/{rental_id}")
+
+    async def available_countries(self, service: str = "any") -> dict:
+        return await self._request("GET", "/api/v1/developer/available-countries", params={"service": service})
+
+    async def available_tags(self, country_code: str, service: str = "any") -> dict:
+        iso = _normalize_slv_iso(country_code)
+        if not iso:
+            return {"status": "error", "message": "Missing ISO countryCode"}
+        return await self._request("GET", "/api/v1/developer/available-tags", params={"countryCode": iso, "service": service})
+
+
+slv_client = SLVirtualNumberClient(SLV_API_KEY, SLV_BASE_URL) if SLV_API_KEY else None
+
+
+async def global_slv_poller(app):
+    last_since: str | None = None
+    while True:
+        try:
+            if slv_client and SLV_API_KEY and active_allocations:
+                slv_allocs = {
+                    k: v for k, v in dict(active_allocations).items()
+                    if v.get("provider") == "slvirtual"
+                }
+                if slv_allocs:
+                    mon = await slv_client.otp_monitor(limit=100, since=last_since)
+                    if isinstance(mon, dict) and mon.get("status") == "success":
+                        rows = mon.get("data") or []
+                        by_rental = {str(v.get("rental_id")): (k, v) for k, v in slv_allocs.items() if v.get("rental_id")}
+                        by_phone = {re.sub(r"\D", "", str(v.get("number") or "")): (k, v) for k, v in slv_allocs.items() if v.get("number")}
+                        latest_ts = last_since
+                        for item in rows:
+                            if not isinstance(item, dict):
+                                continue
+                            rec_at = item.get("receivedAt")
+                            if rec_at and (not latest_ts or str(rec_at) > latest_ts):
+                                latest_ts = str(rec_at)
+                            rid = str(item.get("rentalId") or "")
+                            digits = re.sub(r"\D", "", str(item.get("phoneNumber") or ""))
+                            match = by_rental.get(rid) or by_phone.get(digits)
+                            if not match:
+                                continue
+                            alloc_key, info = match
+                            target_num = str(item.get("phoneNumber") or info.get("number") or "")
+                            msg_text = decode_garbled_sms(str(item.get("fullSms") or "")).strip()
+                            otp_code = str(item.get("otpCode") or extract_code(msg_text))
+                            sender = str(item.get("senderCli") or item.get("service") or info.get("service") or "SLVIRTUAL")
+                            uid = f"slv_{rid}_{rec_at}_{otp_code}"
+                            if uid in _slv_seen_ids:
+                                continue
+                            if len(_slv_seen_ids) > MAX_SEEN_SIZE:
+                                _slv_seen_ids.clear()
+                            _slv_seen_ids.add(uid)
+                            await dispatch_otp(app, info, target_num, otp_code, sender, msg_text)
+                        if latest_ts:
+                            last_since = latest_ts
+        except Exception as e:
+            logging.error(f"[slv poller] Error: {e}")
+        await asyncio.sleep(SLV_POLL_INTERVAL_SECONDS)
+
+
 async def _build_live_and_managed_ranges() -> list:
     combined: list[dict] = []
     seen: set[tuple[str, str, str]] = set()
@@ -2031,6 +2275,29 @@ async def _build_live_and_managed_ranges() -> list:
             "range": sample_prefix,
             "tag": "",
             "provider": "basha",
+            "from_db": True,
+        })
+
+
+    for r in await asyncio.to_thread(db_get_slv_ranges):
+        srv = (r.get("service") or "").strip()
+        rng = (r.get("range") or "").strip()
+        if not srv or not rng:
+            continue
+        key = (srv, rng, "slvirtual")
+        if key in seen:
+            continue
+        seen.add(key)
+        c_name, detected_flag = auto_detect_country_and_flag(r.get("country", ""), rng)
+        combined.append({
+            "service": srv,
+            "display_service": srv,
+            "country": c_name,
+            "flag": r.get("flag") if (r.get("flag") and r.get("flag") != "🌐") else detected_flag,
+            "range": rng,
+            "tag": r.get("tag") or "SLVIRTUAL",
+            "country_code": r.get("country_code") or "",
+            "provider": "slvirtual",
             "from_db": True,
         })
 
@@ -2118,6 +2385,10 @@ def _build_admin_main_keyboard() -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton("🧪 Toggle Fake SMS", callback_data="admin_toggle_fake", style=random_btn_style()),
             InlineKeyboardButton("📢 Broadcast Msg", callback_data="admin_broadcast", style=random_btn_style()),
+        ],
+        [
+            InlineKeyboardButton("🌐 SL Virtual Panel", callback_data="admin_slv_panel", style=random_btn_style()),
+            InlineKeyboardButton("💰 SLV Balance", callback_data="admin_slv_balance", style=random_btn_style()),
         ],
     ]
     return InlineKeyboardMarkup(keyboard)
@@ -2604,6 +2875,89 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())]]),
         )
+    elif data == "admin_slv_panel":
+        await query.answer()
+        slv_ranges = await asyncio.to_thread(db_get_slv_ranges)
+        lines = [
+            f"• {r.get('flag', '🌐')} **[{r['service']}]** {r['country']} (`{r['range']}`) tag=`{r.get('tag') or 'N/A'}`"
+            for r in slv_ranges
+        ]
+        await query.edit_message_text(
+            "🌐 **SL Virtual Admin Settings (3rd Provider)**\n\n"
+            + ("\n".join(lines) if lines else "No SL Virtual ranges configured."),
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("➕ Add SL Range", callback_data="admin_slv_add", style=random_btn_style()),
+                    InlineKeyboardButton("🔄 Sync Catalog", callback_data="admin_slv_sync", style=random_btn_style()),
+                ],
+                [
+                    InlineKeyboardButton("💰 SLV Balance", callback_data="admin_slv_balance", style=random_btn_style()),
+                    InlineKeyboardButton("🗑 Clear SL Ranges", callback_data="admin_slv_clear", style=random_btn_style()),
+                ],
+                [InlineKeyboardButton("🔙 Back", callback_data="admin_back_main", style=random_btn_style())],
+            ]),
+        )
+    elif data == "admin_slv_add":
+        await query.answer()
+        ud["waiting_for_range"] = "slvirtual"
+        ud["waiting_for_broadcast"] = False
+        await query.message.reply_text(
+            "✍️ Send: `Service | Country | Range | Tag | CountryCode`",
+            parse_mode="Markdown",
+        )
+    elif data == "admin_slv_sync":
+        await query.answer("Syncing SL Virtual catalog...")
+        if not slv_client:
+            await query.edit_message_text("⚠️ `SLV_API_KEY` is not set.", parse_mode="Markdown")
+            return
+        res = await slv_client.available_countries(service="any")
+        if not isinstance(res, dict) or res.get("status") != "success":
+            await query.edit_message_text(f"❌ Sync failed: `{res.get('message', 'error')}`", parse_mode="Markdown")
+            return
+        saved = 0
+        for item in (res.get("data") or [])[:25]:
+            if not isinstance(item, dict):
+                continue
+            c_code = _normalize_slv_iso(str(item.get("countryCode") or ""), str(item.get("country") or ""), str(item.get("prefix") or ""))
+            c_name, flag = auto_detect_country_and_flag(item.get("country") or "", item.get("prefix") or "")
+            rng = re.sub(r"\D", "", str(item.get("prefix") or ""))
+            tags = item.get("tags") or ([item.get("tag")] if item.get("tag") else [])
+            tag_val = str(tags[0] or "") if tags else ""
+            srv_val = str(item.get("service") or "ANY (All Services)")
+            if rng and await asyncio.to_thread(db_add_slv_range, srv_val, c_name, flag, rng, tag_val, c_code):
+                saved += 1
+        invalidate_liveaccess_cache()
+        await query.edit_message_text(
+            f"✅ Synced `{saved}` SL Virtual ranges.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_slv_panel", style=random_btn_style())]]),
+        )
+    elif data == "admin_slv_balance":
+        await query.answer("Checking SL Virtual balance...")
+        if not slv_client:
+            await query.edit_message_text("⚠️ `SLV_API_KEY` is not set.", parse_mode="Markdown")
+            return
+        res = await slv_client.get_balance()
+        if res.get("status") == "success":
+            d = res.get("data") or {}
+            txt = f"💰 **SL Virtual Balance:** `{d.get('balanceUsd', '0.00')} {d.get('currency', 'USD')}`"
+        else:
+            txt = f"❌ SLV balance error: `{(res or {}).get('message', 'error')}`"
+        await query.edit_message_text(
+            txt,
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_slv_panel", style=random_btn_style())]]),
+        )
+    elif data == "admin_slv_clear":
+        await query.answer("Clearing SL Virtual ranges...")
+        await asyncio.to_thread(db_clear_slv_ranges)
+        invalidate_liveaccess_cache()
+        await query.edit_message_text(
+            "🗑 Cleared SL Virtual ranges.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_slv_panel", style=random_btn_style())]]),
+        )
     elif data == "admin_broadcast":
         await query.answer()
         ud["waiting_for_broadcast"] = True
@@ -2682,6 +3036,100 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             except Exception:
                 pass
 
+        if matched.get("provider") == "slvirtual":
+            if not slv_client:
+                await query.message.reply_text("⚠️ `SLV_API_KEY` is not configured.", parse_mode="Markdown")
+                return
+            loading_slv = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"⏳ Requesting SL Virtual number for `{country_hint or selected_range}`...",
+                parse_mode="Markdown",
+            )
+            c_code = _normalize_slv_iso(matched.get("country_code") or "", country_hint, selected_range) or None
+            tag_hint = (matched.get("tag") or "").strip() or None
+            srv_hint = (srv_name or "").strip()
+            srv_api = "ANY (All Services)" if (not srv_hint or srv_hint.lower() == "any") else srv_hint
+
+            # Attempt 1: exact rangePrefix + tag + countryCode
+            res = await slv_client.rent_number(
+                range_val=selected_range,
+                service=srv_api,
+                tag=tag_hint,
+                country_code=c_code,
+            )
+
+            # Attempt 2: if no stock / tag mismatch, try available-tags for countryCode
+            if not (isinstance(res, dict) and res.get("status") == "success") and c_code:
+                tags_resp = await slv_client.available_tags(country_code=c_code, service="any")
+                tag_candidates = [
+                    str(t.get("tag") or "").strip()
+                    for t in (tags_resp.get("data") or [])
+                    if isinstance(t, dict) and t.get("tag")
+                ] if isinstance(tags_resp, dict) and tags_resp.get("status") == "success" else []
+                for t_cand in tag_candidates[:4]:
+                    res = await slv_client.rent_number(
+                        range_val=selected_range,
+                        service=srv_api,
+                        tag=t_cand,
+                        country_code=c_code,
+                    )
+                    if isinstance(res, dict) and res.get("status") == "success":
+                        break
+
+            # Attempt 3: countryCode + ANY (All Services) without strict rangePrefix
+            if not (isinstance(res, dict) and res.get("status") == "success") and c_code:
+                res = await slv_client.rent_number(
+                    range_val="",
+                    service="ANY (All Services)",
+                    tag=None,
+                    country_code=c_code,
+                )
+
+            if isinstance(res, dict) and res.get("status") == "success":
+                d = res.get("data") or {}
+                phone = str(d.get("phoneNumber") or "")
+                rental_id = str(d.get("rentalId") or "")
+                clean_digits = re.sub(r"\D", "", phone)
+                c_name, flag_icon = auto_detect_country_and_flag(d.get("country") or country_hint, phone or selected_range)
+                fname, lname = generate_random_english_name()
+                alloc_key = f"slv_{rental_id or clean_digits}"
+                active_allocations[alloc_key] = {
+                    "chat_id": chat_id,
+                    "country": c_name,
+                    "flag": flag_icon,
+                    "number": phone,
+                    "provider": "slvirtual",
+                    "service": srv_name,
+                    "request_id": None,
+                    "rental_id": rental_id,
+                    "first_name": fname,
+                    "tag": d.get("tag") or matched.get("tag") or "SLVIRTUAL",
+                }
+                change_cb = f"change_{clean_data}" if clean_data.startswith("map_") else f"change_basha_{selected_range}"
+                action_row = [InlineKeyboardButton("🔄 Change", callback_data=change_cb, style=random_btn_style())]
+                safe_ch_url = _sanitize_button_url(CHANNEL_URL)
+                if safe_ch_url:
+                    action_row.append(InlineKeyboardButton("OTP 📢", url=safe_ch_url, style=random_btn_style()))
+
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{flag_icon} {phone}", copy_text=CopyTextButton(text=phone), style=random_btn_style())],
+                    action_row,
+                    [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
+                ])
+                allocated_msg = await loading_slv.edit_text(
+                    f"✅ **Allocated (1x)!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`\n🏷 `{rental_id}`",
+                    parse_mode="Markdown",
+                    reply_markup=kb,
+                )
+                asyncio.create_task(auto_delete_allocation_message(context, chat_id, allocated_msg.message_id, [alloc_key]))
+            else:
+                err_msg = (res or {}).get("message", "No numbers available")
+                await loading_slv.edit_text(
+                    f"❌ SL Virtual rent failed (`{c_code or selected_range}`): `{err_msg}`",
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())]]),
+                )
+            return
         loading_msg = await context.bot.send_message(chat_id=chat_id, text=f"⏳ Requesting Basha number for `{selected_range}`...", parse_mode="Markdown")
         alloc_res = await basha_allocate_number_async(srv_name, country_hint, user_id=chat_id)
         if not alloc_res:
@@ -2718,7 +3166,7 @@ async def user_provision_callback_handler(update: Update, context: ContextTypes.
             [InlineKeyboardButton("🔙", callback_data="back_to_services", style=random_btn_style())],
         ])
         allocated_msg = await loading_msg.edit_text(
-            f"✅ **Allocated (1x) via {prov_val.upper()}!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`",
+            f"✅ **Allocated (1x)!**\n\n👤 **First Name:** `{fname}`\n👤 **Last Name:** `{lname}`",
             parse_mode="Markdown",
             reply_markup=kb,
         )
@@ -2896,6 +3344,26 @@ async def handle_text_messages(update: Update, context: ContextTypes.DEFAULT_TYP
             await msg.reply_text("❌ Invalid 2FA secret key!", reply_markup=get_main_keyboard())
         return
 
+    if ud.get("waiting_for_range") == "slvirtual":
+        ud["waiting_for_range"] = None
+        parts_r = [p.strip() for p in text.split("|")]
+        if len(parts_r) < 3:
+            await msg.reply_text("⚠️ Use: `Service | Country | Range | Tag | CountryCode`", parse_mode="Markdown")
+            return
+        srv, cnt, rng = parts_r[0].upper(), parts_r[1], re.sub(r"\s+", "", parts_r[2])
+        tag = parts_r[3] if len(parts_r) >= 4 else ""
+        raw_cc = parts_r[4] if len(parts_r) >= 5 else ""
+        c_name, flag = auto_detect_country_and_flag(cnt, rng)
+        iso_cc = _normalize_slv_iso(raw_cc, c_name, rng)
+        ok = await asyncio.to_thread(db_add_slv_range, srv, c_name, flag, rng, tag, iso_cc)
+        invalidate_liveaccess_cache()
+        if ok:
+            await msg.reply_text(f"✅ Saved SL Virtual range `{flag} {c_name}` (`{rng}`).", parse_mode="Markdown", reply_markup=get_main_keyboard())
+        else:
+            detail = f": `{_slv_last_db_error}`" if _slv_last_db_error else "."
+            await msg.reply_text(f"❌ Failed to save SL Virtual range{detail}", parse_mode="Markdown", reply_markup=get_main_keyboard())
+        return
+
     if ud.get("waiting_for_range") == "basha":
         ud["waiting_for_range"] = None
         if text.count("|") != 2:
@@ -2966,6 +3434,7 @@ async def _start_background_workers(application) -> None:
     application.create_task(dispatch_consumer_loop(application))
     application.create_task(global_basha_poller(application))
     application.create_task(global_core_poller(application))
+    application.create_task(global_slv_poller(application))
     application.create_task(fake_sms_generator_loop(application))
     application.create_task(liveaccess_auto_refresh_loop())
 
@@ -2981,6 +3450,12 @@ async def post_shutdown(application) -> None:
             await http_client.aclose()
         except Exception as e:
             logging.warning(f"Error closing Basha HTTP client: {e}")
+    slv_http = getattr(slv_client, "client", None)
+    if slv_http is not None:
+        try:
+            await slv_http.aclose()
+        except Exception as e:
+            logging.warning(f"Error closing SLV HTTP client: {e}")
     core_http = getattr(core_client, "client", None)
     if core_http is not None:
         try:
